@@ -186,6 +186,7 @@ re_backoff = { path = "crates/utils/re_backoff", version = "=0.44.0-alpha.1", de
 re_build_info = { path = "crates/utils/re_build_info", version = "=0.44.0-alpha.1", default-features = false }
 re_byte_size = { path = "crates/utils/re_byte_size", version = "=0.44.0-alpha.1", default-features = false }
 re_byte_size_derive = { path = "crates/utils/re_byte_size_derive", version = "=0.44.0-alpha.1", default-features = false }
+re_camera_models = { path = "crates/utils/re_camera_models", version = "=0.44.0-alpha.1", default-features = false }
 re_capabilities = { path = "crates/utils/re_capabilities", version = "=0.44.0-alpha.1", default-features = false }
 re_case = { path = "crates/utils/re_case", version = "=0.44.0-alpha.1", default-features = false }
 re_crash_handler = { path = "crates/utils/re_crash_handler", version = "=0.44.0-alpha.1", default-features = false }
@@ -640,6 +641,7 @@ debug = false
 "re_build_tools".debug = true
 "re_byte_size".debug = true
 "re_byte_size_derive".debug = true
+"re_camera_models".debug = true
 "re_capabilities".debug = true
 "re_case".debug = true
 "re_chunk".debug = true

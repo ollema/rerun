@@ -9373,6 +9373,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "re_camera_models"
+version = "0.44.0-alpha.1+dev"
+dependencies = [
+ "glam",
+ "re_workspace_hack",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "re_capabilities"
 version = "0.44.0-alpha.1+dev"
 dependencies = [

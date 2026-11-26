@@ -308,6 +308,7 @@ Nothing Rerun-specific in here.
 | re_build_info       | Information about the build. Use together with re_build_tools                                                                                                              |
 | re_byte_size        | Calculate the heap-allocated size of values at runtime.                                                                                                                    |
 | re_byte_size_derive | Derive macro for the `SizeBytes` trait from `re_byte_size`.                                                                                                                |
+| re_camera_models    | Camera lens models, such as Kannala-Brandt (OpenCV fisheye) projection and unprojection                                                                                    |
 | re_capabilities     | Capability tokens for the Rerun code base.                                                                                                                                 |
 | re_case             | Case conversions, the way Rerun likes them                                                                                                                                 |
 | re_crash_handler    | Detect panics and signals, logging them and optionally sending them to analytics.                                                                                          |
