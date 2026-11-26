@@ -15,7 +15,7 @@ use re_video::{VideoCodec, VideoDataDescription};
 use re_viewer_context::{TimeControlCommand, ViewClass as _};
 use re_viewport_blueprint::{ViewBlueprint, ViewProperty};
 
-fn workspace_dir() -> std::path::PathBuf {
+pub fn workspace_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
         .map_or_else(
             || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
@@ -32,8 +32,26 @@ fn pixi_ffmpeg_path() -> std::path::PathBuf {
     workspace_dir().join(if cfg!(target_os = "windows") {
         ".pixi/envs/default/Library/bin/ffmpeg.exe"
     } else {
-        ".pixi/envs/default/Library/bin/ffmpeg"
+        ".pixi/envs/default/bin/ffmpeg"
     })
+}
+
+/// Lets the test decode with pixi's ffmpeg if it is installed, and otherwise with the one on `PATH`.
+pub fn use_pixi_ffmpeg(test_context: &mut TestContext) {
+    let pixi_ffmpeg_path = pixi_ffmpeg_path();
+    if pixi_ffmpeg_path.exists() {
+        test_context.app_options.video.override_ffmpeg_path = true;
+        test_context.app_options.video.ffmpeg_path = pixi_ffmpeg_path.to_str().unwrap().to_owned();
+
+        re_log::info!("Using pixi ffmpeg at {pixi_ffmpeg_path:?}");
+    } else {
+        // End up using system install. Fine usually, no need to force a pixi environment here.
+        re_log::info!("Pixi ffmpeg not found at {pixi_ffmpeg_path:?}");
+
+        // Still have to reset the ffmpeg path - by default we deny ffmpeg access in test-options!
+        test_context.app_options.video.override_ffmpeg_path = false;
+        test_context.app_options.video.ffmpeg_path = String::new();
+    }
 }
 
 fn video_test_file_mp4(codec: &VideoCodec, need_dts_equal_pts: bool) -> std::path::PathBuf {
@@ -129,7 +147,10 @@ fn clear_time_ns(frame_timestamps_nanos: &[i64]) -> i64 {
     )
 }
 
-fn snapshot_options_for_codec(codec: &VideoCodec, viewport_size: egui::Vec2) -> SnapshotOptions {
+pub fn snapshot_options_for_codec(
+    codec: &VideoCodec,
+    viewport_size: egui::Vec2,
+) -> SnapshotOptions {
     match codec {
         // Despite version pinning, ffmpeg's results are quite different depending on the platform
         // and seemingly even between runs!
@@ -152,22 +173,7 @@ fn snapshot_options_for_codec(codec: &VideoCodec, viewport_size: egui::Vec2) -> 
 
 fn test_video(video_type: VideoType, codec: &VideoCodec) {
     let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
-
-    // Use pixi ffmpeg install if available.
-    let pixi_ffmpeg_path = pixi_ffmpeg_path();
-    if pixi_ffmpeg_path.exists() {
-        test_context.app_options.video.override_ffmpeg_path = true;
-        test_context.app_options.video.ffmpeg_path = pixi_ffmpeg_path.to_str().unwrap().to_owned();
-
-        re_log::info!("Using pixi ffmpeg at {pixi_ffmpeg_path:?}");
-    } else {
-        // End up using system install. Fine usually, no need to force a pixi environment here.
-        re_log::info!("Pixi ffmpeg not found at {pixi_ffmpeg_path:?}");
-
-        // Still have to reset the ffmpeg path - by default we deny ffmpeg access in test-options!
-        test_context.app_options.video.override_ffmpeg_path = false;
-        test_context.app_options.video.ffmpeg_path = String::new();
-    }
+    use_pixi_ffmpeg(&mut test_context);
 
     let need_dts_equal_pts = video_type != VideoType::AssetVideo; // TODO(#10090): Video stream doesn't support bframes
     let video_path = video_test_file_mp4(codec, need_dts_equal_pts);

@@ -14,8 +14,8 @@ use re_test_context::TestContext;
 use re_test_context::external::egui_kittest;
 use re_test_viewport::TestContextExt as _;
 use re_viewer_context::{
-    BlueprintContext as _, Item, ItemCollection, ItemContext, RecommendedView, ViewClass as _,
-    ViewId, ViewStateExt as _, ViewerContext,
+    BlueprintContext as _, Item, ItemCollection, ItemContext, RecommendedView, TimeControlCommand,
+    ViewClass as _, ViewId, ViewStateExt as _, ViewerContext,
 };
 use re_viewport_blueprint::{ViewBlueprint, ViewportBlueprint};
 
@@ -537,13 +537,24 @@ fn render_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
 
 /// How strongly a pixel shows the magenta marker colour against the gray background.
 fn marker_weight(pixel: &image::Rgba<u8>) -> f64 {
+    marker_weight_above(pixel, 0.0)
+}
+
+/// How much more strongly than `floor` a pixel shows the magenta marker colour.
+fn marker_weight_above(pixel: &image::Rgba<u8>, floor: f64) -> f64 {
     let [r, g, b, _] = pixel.0.map(f64::from);
-    (r.min(b) - g).max(0.0)
+    (r.min(b) - g - floor).max(0.0)
 }
 
 /// The weighted centroids of the 8-connected blobs of marker pixels, in screen pixels.
 fn marker_centroids(image: &image::RgbaImage) -> Vec<DVec2> {
+    marker_centroids_above(image, 0.0)
+}
+
+/// [`marker_centroids`], for marker pixels that are more magenta than `floor`.
+fn marker_centroids_above(image: &image::RgbaImage, floor: f64) -> Vec<DVec2> {
     const THRESHOLD: f64 = 20.0;
+    let marker_weight = |pixel| marker_weight_above(pixel, floor);
     let (width, height) = image.dimensions();
     let mut visited = vec![false; (width * height) as usize];
     let mut centroids = Vec::new();
@@ -585,6 +596,19 @@ fn marker_centroids(image: &image::RgbaImage) -> Vec<DVec2> {
     centroids
 }
 
+/// The largest distance from a point in `expected` to its nearest point in `actual`.
+fn max_nearest_distance(expected: &[DVec2], actual: &[DVec2]) -> f64 {
+    expected
+        .iter()
+        .map(|expected| {
+            actual
+                .iter()
+                .map(|actual| actual.distance(*expected))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max)
+}
+
 fn test_marker_pixels(calibration: &Calibration) {
     let warped = marker_centroids(&render_markers(calibration, true));
     let expected = marker_centroids(&render_markers(calibration, false));
@@ -599,15 +623,7 @@ fn test_marker_pixels(calibration: &Calibration) {
         "every warped 3D cross and point is a separate blob"
     );
 
-    let max_error = expected
-        .iter()
-        .map(|expected| {
-            warped
-                .iter()
-                .map(|warped| warped.distance(*expected))
-                .fold(f64::INFINITY, f64::min)
-        })
-        .fold(0.0, f64::max);
+    let max_error = max_nearest_distance(&expected, &warped);
     eprintln!(
         "{}: max marker centroid error {max_error:.3} screen px",
         calibration.name
@@ -1070,5 +1086,357 @@ fn test_kannala_brandt_hover_surround() {
     let [w, h] = calibration.resolution;
     for corner in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
         views.hover_pixel(&mut harness, DVec2::from(corner));
+    }
+}
+
+// --- H.264 video ---
+
+/// `tests/assets/video/kb_front_wide_h264.mp4`, made by `tests/python/kannala_brandt/make_video.py`.
+const VIDEO_PATH: &str = "tests/assets/video/kb_front_wide_h264.mp4";
+const VIDEO_FPS: f64 = 15.0;
+const VIDEO_FRAME_COUNT: usize = 30;
+
+/// The checked frames: the first, and one 2/3 s (5.3 m) later.
+const VIDEO_FRAMES: [usize; 2] = [0, 10];
+
+/// The camera of the video's `front_wide_scene` (`tests/python/kannala_brandt/scene.py`) at a frame.
+///
+/// The world is FLU (x forward, y left, z up) with the ground at z = 0.
+/// The camera starts 1.5 m above the origin, looks along +x and drives forward at 8 m/s.
+fn video_world_from_camera(frame: usize) -> glam::DAffine3 {
+    let world_from_rdf = glam::DMat3::from_cols(DVec3::NEG_Y, DVec3::NEG_Z, DVec3::X);
+    let time = frame as f64 / VIDEO_FPS;
+    glam::DAffine3::from_mat3_translation(
+        world_from_rdf,
+        DVec3::new(0.0, 0.0, 1.5) + time * DVec3::new(8.0, 0.0, 0.0),
+    )
+}
+
+/// The video scene's boxes: centers, half sizes, yaw angles in degrees and colors.
+fn video_boxes() -> [(DVec3, DVec3, f32, u32); 5] {
+    let car_half_size = DVec3::new(2.25, 0.9, 0.75);
+    // A car standing on the ground, `azimuth_degrees` right of the camera's heading.
+    let car_beside_camera = |azimuth_degrees: f64, distance: f64| {
+        let heading = (-azimuth_degrees).to_radians();
+        DVec3::new(
+            distance * heading.cos(),
+            distance * heading.sin(),
+            car_half_size.z,
+        )
+    };
+    [
+        (DVec3::new(25.0, 0.0, 0.75), car_half_size, 0.0, 0xFF0000FF),
+        (DVec3::new(18.0, 3.5, 0.75), car_half_size, 10.0, 0x00C8FFFF),
+        (
+            DVec3::new(40.0, -3.5, 1.5),
+            DVec3::new(6.0, 1.25, 1.5),
+            -5.0,
+            0xFF00FFFF,
+        ),
+        (
+            car_beside_camera(-57.0, 10.0),
+            car_half_size,
+            30.0,
+            0xFFA000FF,
+        ),
+        (
+            car_beside_camera(56.0, 11.0),
+            car_half_size,
+            -20.0,
+            0x00FF00FF,
+        ),
+    ]
+}
+
+/// The video scene's lane lines and the crossbar 5 m ahead, with their colors.
+fn video_lines() -> Vec<([DVec3; 2], u32)> {
+    let lanes = [-5.25, -1.75, 1.75, 5.25].map(|y| {
+        (
+            [DVec3::new(-60.0, y, 0.0), DVec3::new(60.0, y, 0.0)],
+            0xFFFFFFFF,
+        )
+    });
+    let crossbar = (
+        [DVec3::new(5.0, 30.0, 1.0), DVec3::new(5.0, -30.0, 1.0)],
+        0xA050FFFF,
+    );
+    itertools::chain!(lanes, [crossbar]).collect()
+}
+
+/// The video scene's markers: 12 m from the first frame's camera, 4° below its axis, from 58° left to 58° right.
+fn video_markers() -> [DVec3; 9] {
+    let elevation = 4.0_f64.to_radians();
+    [-58.0_f64, -45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0, 58.0].map(|azimuth_degrees| {
+        let azimuth = azimuth_degrees.to_radians();
+        video_world_from_camera(0).transform_point3(
+            12.0 * DVec3::new(
+                azimuth.sin() * elevation.cos(),
+                elevation.sin(),
+                azimuth.cos() * elevation.cos(),
+            ),
+        )
+    })
+}
+
+/// Logs the video with a camera pose per frame on `world/camera`.
+///
+/// Returns the frame timestamps.
+fn log_video(test_context: &mut TestContext) -> Vec<i64> {
+    crate::video::use_pixi_ffmpeg(test_context);
+    let video_path = crate::video::workspace_dir().join(VIDEO_PATH);
+    let video = archetypes::AssetVideo::from_file_path(&video_path)
+        .expect("the video should be checked out through Git LFS");
+    let timestamps = video
+        .read_frame_timestamps_nanos()
+        .expect("the video should have frame timestamps");
+    assert_eq!(timestamps.len(), VIDEO_FRAME_COUNT);
+
+    let timeline = test_context
+        .active_timeline()
+        .expect("should have an active timeline");
+    test_context.log_entity("world/camera", |builder| {
+        builder
+            .with_archetype_auto_row(TimePoint::STATIC, &video)
+            .with_archetype_auto_row(TimePoint::STATIC, &FRONT_WIDE.pinhole())
+    });
+    test_context.log_entity("world/camera", |mut builder| {
+        for (frame, &nanos) in timestamps.iter().enumerate() {
+            let world_from_camera = video_world_from_camera(frame);
+            builder = builder
+                .with_archetype_auto_row(
+                    [(timeline, nanos)],
+                    &archetypes::VideoFrameReference::new(
+                        re_sdk_types::components::VideoTimestamp::from_nanos(nanos),
+                    ),
+                )
+                .with_archetype_auto_row(
+                    [(timeline, nanos)],
+                    &archetypes::Transform3D::from_translation_mat3x3(
+                        world_from_camera.translation.as_vec3(),
+                        world_from_camera.matrix3.as_mat3(),
+                    ),
+                );
+        }
+        builder
+    });
+    timestamps
+}
+
+/// A harness that gives the video decoder time to catch up.
+fn build_video_harness(
+    test_context: &TestContext,
+    view_id: ViewId,
+    size: [f32; 2],
+) -> egui_kittest::Harness<'_> {
+    let step_dt_seconds = 0.25;
+    let max_total_time_seconds = 60.0;
+    test_context
+        .setup_kittest_for_rendering_3d(size)
+        .with_step_dt(step_dt_seconds)
+        .with_max_steps((max_total_time_seconds / step_dt_seconds) as u64)
+        .build_ui(move |ui| {
+            test_context.run_with_single_view(ui, view_id);
+            // Decoding happens on another thread, so don't busy loop.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        })
+}
+
+/// Moves the time cursor to `nanos` and waits for the video frame there.
+fn show_video_time(
+    test_context: &TestContext,
+    harness: &mut egui_kittest::Harness<'_>,
+    nanos: i64,
+) {
+    let timeline = test_context
+        .active_timeline()
+        .expect("should have an active timeline");
+    test_context.send_time_commands(
+        test_context.active_store_id(),
+        [
+            TimeControlCommand::SetActiveTimeline(*timeline.name()),
+            TimeControlCommand::SetTime(nanos.into()),
+        ],
+    );
+    harness
+        .try_run_realtime()
+        .expect("the video frame should decode in time");
+}
+
+/// The wireframe boxes, lane lines and crossbar outline the boxes and lanes of the moving video, in two frames.
+#[test]
+fn test_kannala_brandt_video_front_wide() {
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let timestamps = log_video(&mut test_context);
+
+    let boxes = video_boxes();
+    test_context.log_entity("world/boxes", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Boxes3D::from_centers_and_half_sizes(
+                boxes.map(|(center, ..)| center.as_vec3().to_array()),
+                boxes.map(|(_, half_size, ..)| half_size.as_vec3().to_array()),
+            )
+            .with_rotation_axis_angles(boxes.map(|(_, _, yaw_degrees, _)| {
+                RotationAxisAngle::new([0.0, 0.0, 1.0], Angle::from_degrees(yaw_degrees))
+            }))
+            .with_colors(boxes.map(|(.., color)| color))
+            .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+    let lines = video_lines();
+    test_context.log_entity("world/lines", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::LineStrips3D::new(
+                lines
+                    .iter()
+                    .map(|(points, _)| points.map(|point| point.as_vec3().to_array())),
+            )
+            .with_colors(lines.iter().map(|&(_, color)| color))
+            .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+    test_context.log_entity("world/markers", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Points3D::new(video_markers().map(|marker| marker.as_vec3().to_array()))
+                .with_colors([0x00FFA0FF_u32])
+                .with_radii([Radius::new_ui_points(3.0)]),
+        )
+    });
+
+    let view_id = setup_view(&mut test_context, FRONT_WIDE.bounds(0.1));
+    let size = FRONT_WIDE.snapshot_size;
+    let mut harness = build_video_harness(&test_context, view_id, size);
+    let snapshot_options =
+        crate::video::snapshot_options_for_codec(&re_video::VideoCodec::H264, size.into());
+    for frame in VIDEO_FRAMES {
+        show_video_time(&test_context, &mut harness, timestamps[frame]);
+        harness.snapshot_options(
+            format!("kannala_brandt_video_front_wide_{frame}"),
+            &snapshot_options,
+        );
+    }
+}
+
+/// How much more magenta than any pixel of the video a marker pixel has to be.
+///
+/// The video's colors are desaturated, so they stay below this.
+const VIDEO_MARKER_FLOOR: f64 = 140.0;
+
+/// Renders magenta crosses at the video markers in the checked frames, either in 3D or in 2D at the oracle pixels.
+///
+/// Returns the images and the number of crosses in each.
+fn render_video_markers(in_3d: bool) -> Vec<(image::RgbaImage, usize)> {
+    let calibration = &FRONT_WIDE;
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let timestamps = log_video(&mut test_context);
+    let timeline = test_context
+        .active_timeline()
+        .expect("should have an active timeline");
+
+    let radii = [Radius::new_ui_points(1.5)];
+    let half_arm = 0.5 * MARKER_ARM_PIXELS;
+    let mut counts = Vec::new();
+    for frame in VIDEO_FRAMES {
+        let world_from_camera = video_world_from_camera(frame);
+        let camera_from_world = world_from_camera.inverse();
+        let [w, h] = calibration.resolution;
+        let margin = 2.0 * MARKER_ARM_PIXELS;
+        let visible = video_markers()
+            .into_iter()
+            .filter_map(|marker| {
+                let in_camera = camera_from_world.transform_point3(marker);
+                let pixel = calibration.pixel(in_camera)?;
+                ((margin..w - margin).contains(&pixel.x) && (margin..h - margin).contains(&pixel.y))
+                    .then_some((in_camera, pixel))
+            })
+            .collect::<Vec<_>>();
+        counts.push(visible.len());
+
+        let time = [(timeline, timestamps[frame])];
+        if in_3d {
+            let arms = visible.iter().flat_map(|&(in_camera, _)| {
+                // Arms perpendicular to the ray, about `MARKER_ARM_PIXELS` long on the image.
+                let ray = in_camera.normalize();
+                let horizontal = ray.cross(DVec3::Y).normalize();
+                let vertical = ray.cross(horizontal);
+                let half_arm = half_arm / calibration.focal_length * in_camera.length();
+                [horizontal, vertical].map(|axis| {
+                    [-1.0, 1.0].map(|sign| {
+                        world_from_camera
+                            .transform_point3(in_camera + sign * half_arm * axis)
+                            .as_vec3()
+                            .to_array()
+                    })
+                })
+            });
+            test_context.log_entity("world/markers", |builder| {
+                builder.with_archetype_auto_row(
+                    time,
+                    &archetypes::LineStrips3D::new(arms)
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(radii),
+                )
+            });
+        } else {
+            let arms = visible.iter().flat_map(|&(_, pixel)| {
+                [DVec2::X, DVec2::Y].map(|axis| {
+                    [-1.0, 1.0].map(|sign| (pixel + sign * half_arm * axis).as_vec2().to_array())
+                })
+            });
+            test_context.log_entity("world/camera/markers", |builder| {
+                builder.with_archetype_auto_row(
+                    time,
+                    &archetypes::LineStrips2D::new(arms)
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(radii),
+                )
+            });
+        }
+    }
+
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.0));
+    let mut harness = build_video_harness(&test_context, view_id, calibration.snapshot_size);
+    std::iter::zip(VIDEO_FRAMES, counts)
+        .map(|(frame, count)| {
+            show_video_time(&test_context, &mut harness, timestamps[frame]);
+            (harness.render().expect("rendering the harness"), count)
+        })
+        .collect()
+}
+
+/// In two frames of the video, the centroids of 3D marker crosses drawn over it are
+/// within 1 screen pixel of 2D ones at their Kannala-Brandt pixels.
+#[test]
+fn test_kannala_brandt_video_pixels_front_wide() {
+    let warped = render_video_markers(true);
+    let expected = render_video_markers(false);
+    for (frame, ((warped, count), (expected, _))) in
+        std::iter::zip(VIDEO_FRAMES, std::iter::zip(warped, expected))
+    {
+        let warped = marker_centroids_above(&warped, VIDEO_MARKER_FLOOR);
+        let expected = marker_centroids_above(&expected, VIDEO_MARKER_FLOOR);
+        assert!(
+            count >= 5,
+            "frame {frame}: only {count} markers are in the image"
+        );
+        assert_eq!(
+            expected.len(),
+            count,
+            "frame {frame}: every oracle cross is a separate blob"
+        );
+        assert_eq!(
+            warped.len(),
+            count,
+            "frame {frame}: every warped 3D cross is a separate blob"
+        );
+
+        let max_error = max_nearest_distance(&expected, &warped);
+        eprintln!("video frame {frame}: max marker centroid error {max_error:.3} screen px");
+        assert!(
+            max_error < 1.0,
+            "video frame {frame}: warped 3D markers are {max_error:.3} screen px away from the Kannala-Brandt pixels"
+        );
     }
 }
