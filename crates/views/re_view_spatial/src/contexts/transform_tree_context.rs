@@ -17,7 +17,7 @@ use re_viewer_context::{
 use re_viewport_blueprint::ViewProperty;
 use vec1::smallvec_v1::SmallVec1;
 
-use crate::visualizers::CamerasVisualizer;
+use crate::visualizers::{CameraWarp, CamerasVisualizer};
 
 type FrameIdHashMapping = IntMap<TransformFrameIdHash, TransformFrameId>;
 type ChildFramesPerEntity = IntMap<EntityPathHash, IntSet<TransformFrameIdHash>>;
@@ -111,6 +111,10 @@ pub struct TransformTreeContext {
     transform_infos: IntMap<EntityPathHash, Result<TransformInfo, re_tf::TransformFromToError>>,
     target_frame: TransformFrameIdHash,
     target_frame_pinhole_root: Option<TransformFrameIdHash>,
+
+    /// Warp for 3D content if the view's target frame is under a Kannala-Brandt camera.
+    camera_warp: Option<Arc<CameraWarp>>,
+
     entity_frame_id_mapping: IntMap<EntityPathHash, IntMap<TransformFrameIdHash, TreeTransform>>,
     entity_transform_id_mapping: EntityTransformIdMapping,
 
@@ -129,6 +133,7 @@ impl Default for TransformTreeContext {
             transform_infos: IntMap::default(),
             target_frame: TransformFrameIdHash::entity_path_hierarchy_root(),
             target_frame_pinhole_root: None,
+            camera_warp: None,
             entity_transform_id_mapping: EntityTransformIdMapping::default(),
 
             cache_frame_id_hash_mapping: Arc::new(FrameIdHashMapping::default()),
@@ -405,14 +410,18 @@ impl ViewContextSystem for TransformTreeContext {
                 .collect()
         };
 
-        self.target_frame_pinhole_root = self
-            .transform_forest
-            .root_from_frame(self.target_frame)
-            .and_then(|info| {
-                self.transform_forest
-                    .pinhole_tree_root_info(info.root)
-                    .map(|_pinhole_info| info.root)
-            });
+        let root_from_target = self.transform_forest.root_from_frame(self.target_frame);
+        let target_pinhole_root = root_from_target.and_then(|root_from_target| {
+            self.transform_forest
+                .pinhole_tree_root_info(root_from_target.root)
+                .map(|pinhole_info| (root_from_target, pinhole_info))
+        });
+        self.target_frame_pinhole_root = target_pinhole_root.map(|(info, _)| info.root);
+        self.camera_warp = target_pinhole_root.and_then(|(root_from_target, pinhole_info)| {
+            let target_from_image_plane = root_from_target.target_from_source.inverse();
+            CameraWarp::from_pinhole(&pinhole_info.pinhole_projection, target_from_image_plane)
+                .map(Arc::new)
+        });
     }
 }
 
@@ -519,6 +528,25 @@ impl TransformTreeContext {
     #[inline]
     pub fn target_frame_pinhole_root(&self) -> Option<TransformFrameIdHash> {
         self.target_frame_pinhole_root
+    }
+
+    /// Warp to draw 3D content into this 2D view, if the view shows a Kannala-Brandt camera.
+    ///
+    /// Only content whose transform tree root is not the view's pinhole root needs the warp,
+    /// see [`Self::camera_warp_for`].
+    #[inline]
+    pub fn camera_warp(&self) -> Option<&CameraWarp> {
+        self.camera_warp.as_deref()
+    }
+
+    /// Warp needed to draw content of the given transform tree root into this view, if any.
+    ///
+    /// This is `Some` for content outside the view's pinhole space in the view of a Kannala-Brandt camera,
+    /// i.e. for 3D content that the camera projects.
+    #[inline]
+    pub fn camera_warp_for(&self, tree_root: TransformFrameIdHash) -> Option<&CameraWarp> {
+        self.camera_warp()
+            .filter(|_| self.target_frame_pinhole_root != Some(tree_root))
     }
 
     /// Returns the transform frame id for a given entity path.

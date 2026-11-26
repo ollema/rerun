@@ -1,3 +1,4 @@
+mod camera_warp;
 pub mod entity_iterator;
 mod labels;
 mod proc_mesh_vis;
@@ -5,6 +6,7 @@ mod spatial_view_visualizer;
 mod textured_rect;
 mod transform_retrieval;
 
+pub use camera_warp::CameraWarp;
 pub use labels::{
     LabeledBatch, UiLabel, UiLabelStyle, UiLabelTarget, process_labels_2d, process_labels_3d,
 };

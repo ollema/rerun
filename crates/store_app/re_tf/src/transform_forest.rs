@@ -650,17 +650,8 @@ fn from_3d_source_to_2d_target(
     let target_from_root = target_from_source_root_cache
         .entry(source.root)
         .or_insert_with(|| {
-            // TODO(#1025):
-            // There's no meaningful image plane distance for 3D->2D views.
-            let pinhole_image_plane_distance = 500.0;
-            // Currently our 2D views require us to invert the `pinhole2d_image_plane_from_pinhole3d` matrix.
-            // This builds a relationship between the 2D plane and the 3D world, when actually the 2D plane
-            // should have infinite depth!
-            // The inverse of this matrix *is* working for this, but quickly runs into precision issues.
-            // See also `ui_2d.rs#setup_target_config`
-
             let pinhole3d_from_image_plane =
-                pinhole3d_from_image_plane(pinhole_projection, pinhole_image_plane_distance);
+                pinhole3d_from_image_plane(pinhole_projection, IMAGE_PLANE_DISTANCE_FOR_3D_IN_2D);
             let image_plane_from_pinhole3d = pinhole3d_from_image_plane.inverse();
             let pinhole3d_from_root = root_from_pinhole3d.inverse();
             target_from_image_plane * image_plane_from_pinhole3d * pinhole3d_from_root
@@ -670,12 +661,28 @@ fn from_3d_source_to_2d_target(
     Ok(source.root_from_source.left_multiply(*target_from_root))
 }
 
-fn pinhole3d_from_image_plane(
+/// The image plane distance used to show 3D content in a 2D view of a pinhole camera.
+///
+/// TODO(#1025):
+/// There's no meaningful image plane distance for 3D->2D views.
+/// Currently our 2D views require us to invert the `pinhole2d_image_plane_from_pinhole3d` matrix.
+/// This builds a relationship between the 2D plane and the 3D world, when actually the 2D plane
+/// should have infinite depth!
+/// The inverse of this matrix *is* working for this, but quickly runs into precision issues.
+/// See also `ui_2d.rs#setup_target_config`
+pub const IMAGE_PLANE_DISTANCE_FOR_3D_IN_2D: f64 = 500.0;
+
+/// Places a pinhole's image plane (in pixels) into the camera's RDF space (X right, Y down, Z forward),
+/// at the given distance from the camera.
+///
+/// Unlike the full 2D-to-3D transform of a pinhole, this ignores the camera's own orientation convention.
+/// With [`IMAGE_PLANE_DISTANCE_FOR_3D_IN_2D`], its inverse is the part of the transform of 3D content into
+/// the pinhole's 2D space that comes after the content is expressed in RDF camera space.
+pub fn camera_rdf_from_image_plane(
     resolved_pinhole_projection: &ResolvedPinholeProjection,
     pinhole_image_plane_distance: f64,
 ) -> glam::DAffine3 {
     let image_from_camera = resolved_pinhole_projection.image_from_camera;
-    let view_coordinates = resolved_pinhole_projection.view_coordinates;
 
     // Everything under a pinhole camera is a 2D projection, thus doesn't actually have a proper 3D representation.
     // Our visualization interprets this as looking at a 2D image plane from a single point (the pinhole).
@@ -687,12 +694,21 @@ fn pinhole3d_from_image_plane(
     let translation = (glam::DVec2::from(-image_from_camera.principal_point()) * scale)
         .extend(pinhole_image_plane_distance);
 
-    let image_plane3d_from_2d_content = glam::DAffine3::from_translation(translation)
+    glam::DAffine3::from_translation(translation)
             // We want to preserve any depth that might be on the pinhole image.
             // Use harmonic mean of x/y scale for those.
             * glam::DAffine3::from_scale(
                 scale.extend(2.0 / (1.0 / scale.x + 1.0 / scale.y)),
-            );
+            )
+}
+
+fn pinhole3d_from_image_plane(
+    resolved_pinhole_projection: &ResolvedPinholeProjection,
+    pinhole_image_plane_distance: f64,
+) -> glam::DAffine3 {
+    let view_coordinates = resolved_pinhole_projection.view_coordinates;
+    let image_plane3d_from_2d_content =
+        camera_rdf_from_image_plane(resolved_pinhole_projection, pinhole_image_plane_distance);
 
     // The pinhole's orientation convention determines how its image plane is oriented.
     // (see also `CamerasPart` where the frustum lines are set up)

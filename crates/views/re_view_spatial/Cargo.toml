@@ -26,6 +26,7 @@ nasm = ["re_video/nasm"]
 [dependencies]
 
 re_byte_size = { workspace = true, features = ["ecolor", "egui", "glam", "re_math"] }
+re_camera_models.workspace = true
 re_chunk_store.workspace = true
 re_data_ui.workspace = true
 re_entity_db.workspace = true

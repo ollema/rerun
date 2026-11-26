@@ -149,7 +149,8 @@ pub use re_sdk_types::components::TransformFrameId;
 
 pub use self::frame_id_registry::FrameIdRegistry;
 pub use self::transform_forest::{
-    PinholeTreeRoot, TransformForest, TransformFromToError, TreeTransform,
+    IMAGE_PLANE_DISTANCE_FOR_3D_IN_2D, PinholeTreeRoot, TransformForest, TransformFromToError,
+    TreeTransform, camera_rdf_from_image_plane,
 };
 pub use self::transform_queries::{
     query_view_coordinates, query_view_coordinates_at_closest_ancestor,
