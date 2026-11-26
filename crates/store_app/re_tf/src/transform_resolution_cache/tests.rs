@@ -731,6 +731,7 @@ fn test_static_pinhole_projection() -> Result<(), Box<dyn std::error::Error>> {
                     parent: TransformFrameIdHash::entity_path_hierarchy_root(),
                     image_from_camera: image_from_camera_final,
                     resolution: Some([2.0, 2.0].into()),
+                    kannala_brandt: None,
                 },
                 view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
             })
@@ -758,6 +759,7 @@ fn test_static_pinhole_projection() -> Result<(), Box<dyn std::error::Error>> {
                     parent: TransformFrameIdHash::entity_path_hierarchy_root(),
                     image_from_camera: image_from_camera_final,
                     resolution: Some([2.0, 2.0].into()),
+                    kannala_brandt: None,
                 },
                 view_coordinates: components::ViewCoordinates::BLU,
             })
@@ -781,6 +783,7 @@ fn test_static_pinhole_projection() -> Result<(), Box<dyn std::error::Error>> {
                     parent: TransformFrameIdHash::entity_path_hierarchy_root(),
                     image_from_camera: image_from_camera_final,
                     resolution: Some([2.0, 2.0].into()),
+                    kannala_brandt: None,
                 },
                 view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
             })
@@ -859,6 +862,7 @@ fn test_static_view_coordinates_projection() -> Result<(), Box<dyn std::error::E
                     parent: TransformFrameIdHash::entity_path_hierarchy_root(),
                     image_from_camera,
                     resolution: None,
+                    kannala_brandt: None,
                 },
                 view_coordinates: components::ViewCoordinates::BLU,
             })
@@ -1067,6 +1071,7 @@ fn test_pinhole_projections() -> Result<(), Box<dyn std::error::Error>> {
                     parent: TransformFrameIdHash::entity_path_hierarchy_root(),
                     image_from_camera,
                     resolution: None,
+                    kannala_brandt: None,
                 },
                 view_coordinates,
             }),
@@ -1979,6 +1984,7 @@ fn test_pinhole_with_explicit_frames() -> Result<(), Box<dyn std::error::Error>>
                     parent: TransformFrameIdHash::from_str("parent_frame"),
                     image_from_camera,
                     resolution: None,
+                    kannala_brandt: None,
                 },
                 view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
             }),
@@ -2040,6 +2046,7 @@ fn test_pinhole_with_explicit_frames() -> Result<(), Box<dyn std::error::Error>>
                         parent: TransformFrameIdHash::from_str("parent_frame"),
                         image_from_camera,
                         resolution: Some([1.0, 2.0].into()),
+                        kannala_brandt: None,
                     },
                     view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
                 }),
@@ -2073,6 +2080,269 @@ fn test_pinhole_with_explicit_frames() -> Result<(), Box<dyn std::error::Error>>
             );
         }
     }
+
+    Ok(())
+}
+
+fn resolved_pinhole_with_kannala_brandt(
+    parent: TransformFrameIdHash,
+    image_from_camera: PinholeProjection,
+    kannala_brandt: Option<[f32; 4]>,
+) -> ResolvedPinholeProjection {
+    ResolvedPinholeProjection {
+        cached: ResolvedPinholeProjectionCached {
+            parent,
+            image_from_camera,
+            resolution: None,
+            kannala_brandt: kannala_brandt.map(components::KannalaBrandtCoefficients::from),
+        },
+        view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
+    }
+}
+
+#[test]
+fn test_pinhole_kannala_brandt() -> Result<(), Box<dyn std::error::Error>> {
+    let mut entity_db = new_entity_db_with_subscriber_registered();
+    let mut cache = TransformResolutionCache::default();
+
+    let image_from_camera =
+        PinholeProjection::from_focal_length_and_principal_point([400.0, 400.0], [640.0, 400.0]);
+    let kannala_brandt = [0.05, -0.01, 0.004, -0.001];
+
+    let timeline = Timeline::new_sequence("t");
+    let chunk = Chunk::builder(EntityPath::from("camera"))
+        .with_archetype_auto_row(
+            [(timeline, 1)],
+            &Pinhole::new(image_from_camera).with_kannala_brandt(kannala_brandt),
+        )
+        .with_archetype_auto_row([(timeline, 2)], &MyPoints::new([MyPoint::new(1.0, 2.0)]))
+        // A later pinhole without a lens model resets it, since all pinhole fields update atomically.
+        .with_archetype_auto_row([(timeline, 3)], &Pinhole::new(image_from_camera))
+        .build()?;
+    entity_db.add_chunk(&Arc::new(chunk))?;
+
+    apply_store_subscriber_events(&mut cache, &entity_db);
+    let timeline = *timeline.name();
+    let transforms_per_timeline = cache.transforms_for_timeline(timeline);
+    let transforms = transforms_per_timeline
+        .frame_transforms(TransformFrameIdHash::from_entity_path(&EntityPath::from(
+            "camera",
+        )))
+        .unwrap();
+
+    for (t, expected_kannala_brandt) in [
+        (1, Some(kannala_brandt)),
+        (2, Some(kannala_brandt)),
+        (3, None),
+        (4, None),
+    ] {
+        assert_eq!(
+            latest_at_pinhole_test(transforms, &entity_db, &LatestAtQuery::new(timeline, t)),
+            Some(resolved_pinhole_with_kannala_brandt(
+                TransformFrameIdHash::entity_path_hierarchy_root(),
+                image_from_camera,
+                expected_kannala_brandt,
+            )),
+            "Unexpected result at time {t}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn test_pinhole_kannala_brandt_with_explicit_frames() -> Result<(), Box<dyn std::error::Error>> {
+    let mut entity_db = new_entity_db_with_subscriber_registered();
+    let mut cache = TransformResolutionCache::default();
+
+    let image_from_camera =
+        PinholeProjection::from_focal_length_and_principal_point([400.0, 400.0], [640.0, 400.0]);
+    let kannala_brandt = [0.05, -0.01, 0.004, -0.001];
+
+    let timeline = Timeline::new_sequence("t");
+    let chunk = Chunk::builder(EntityPath::from("my_entity"))
+        .with_archetype_auto_row(
+            [(timeline, 0)],
+            &Pinhole::new(image_from_camera)
+                .with_kannala_brandt(kannala_brandt)
+                .with_child_frame("fisheye")
+                .with_parent_frame("rig"),
+        )
+        .build()?;
+    entity_db.add_chunk(&Arc::new(chunk))?;
+
+    apply_store_subscriber_events(&mut cache, &entity_db);
+    let timeline = *timeline.name();
+    let transforms_per_timeline = cache.transforms_for_timeline(timeline);
+    let transforms = transforms_per_timeline
+        .frame_transforms(TransformFrameIdHash::from_str("fisheye"))
+        .unwrap();
+
+    assert_eq!(
+        latest_at_pinhole_test(transforms, &entity_db, &LatestAtQuery::new(timeline, 0)),
+        Some(resolved_pinhole_with_kannala_brandt(
+            TransformFrameIdHash::from_str("rig"),
+            image_from_camera,
+            Some(kannala_brandt),
+        )),
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_pinhole_non_finite_kannala_brandt_falls_back_to_pinhole()
+-> Result<(), Box<dyn std::error::Error>> {
+    re_log::setup_logging();
+    let log_rx = re_log::add_log_msg_receiver(re_log::LevelFilter::WARN);
+
+    let mut entity_db = new_entity_db_with_subscriber_registered();
+    let mut cache = TransformResolutionCache::default();
+
+    let image_from_camera =
+        PinholeProjection::from_focal_length_and_principal_point([400.0, 400.0], [640.0, 400.0]);
+
+    let timeline = Timeline::new_sequence("t");
+    let chunk = Chunk::builder(EntityPath::from("camera"))
+        .with_archetype_auto_row(
+            [(timeline, 1)],
+            &Pinhole::new(image_from_camera).with_kannala_brandt([0.05, f32::NAN, 0.0, 0.0]),
+        )
+        .with_archetype_auto_row(
+            [(timeline, 2)],
+            &Pinhole::new(image_from_camera).with_kannala_brandt([0.05, 0.0, f32::INFINITY, 0.0]),
+        )
+        .build()?;
+    entity_db.add_chunk(&Arc::new(chunk))?;
+
+    apply_store_subscriber_events(&mut cache, &entity_db);
+    let timeline = *timeline.name();
+    let transforms_per_timeline = cache.transforms_for_timeline(timeline);
+    let transforms = transforms_per_timeline
+        .frame_transforms(TransformFrameIdHash::from_entity_path(&EntityPath::from(
+            "camera",
+        )))
+        .unwrap();
+
+    for t in [1, 2] {
+        assert_eq!(
+            latest_at_pinhole_test(transforms, &entity_db, &LatestAtQuery::new(timeline, t)),
+            Some(resolved_pinhole_with_kannala_brandt(
+                TransformFrameIdHash::entity_path_hierarchy_root(),
+                image_from_camera,
+                None,
+            )),
+            "Unexpected result at time {t}"
+        );
+    }
+
+    let num_warnings = log_rx
+        .try_iter()
+        .filter(|msg| msg.message.contains("non-finite Kannala-Brandt"))
+        .count();
+    assert_eq!(
+        num_warnings, 2,
+        "Expected one warning per non-finite lens model"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_pinhole_kannala_brandt_cache_invalidation() -> Result<(), Box<dyn std::error::Error>> {
+    let mut entity_db = EntityDb::new(StoreInfo::testing().store_id);
+    let mut cache = TransformResolutionCache::default();
+
+    let timeline = Timeline::new_sequence("t");
+    let timeline_name = *timeline.name();
+    let frame = TransformFrameIdHash::from_entity_path(&EntityPath::from("camera"));
+
+    cache.ensure_timeline_is_initialized(entity_db.storage_engine().store(), timeline_name);
+
+    let image_from_camera =
+        PinholeProjection::from_focal_length_and_principal_point([400.0, 400.0], [640.0, 400.0]);
+    let kannala_brandt_a = [0.05, -0.01, 0.004, -0.001];
+    let kannala_brandt_b = [-0.02, -0.3, 0.8, -0.8];
+
+    let assert_pinholes = |cache: &TransformResolutionCache,
+                           entity_db: &EntityDb,
+                           expected: &[(i64, Option<Option<[f32; 4]>>)]| {
+        let transforms_per_timeline = cache.transforms_for_timeline(timeline_name);
+        let transforms = transforms_per_timeline.frame_transforms(frame).unwrap();
+        for &(t, expected) in expected {
+            assert_eq!(
+                latest_at_pinhole_test(
+                    transforms,
+                    entity_db,
+                    &LatestAtQuery::new(timeline_name, t)
+                ),
+                expected.map(|kannala_brandt| resolved_pinhole_with_kannala_brandt(
+                    TransformFrameIdHash::entity_path_hierarchy_root(),
+                    image_from_camera,
+                    kannala_brandt,
+                )),
+                "Unexpected result at time {t}"
+            );
+        }
+    };
+
+    let chunk = Chunk::builder(EntityPath::from("camera"))
+        .with_archetype_auto_row(
+            [(timeline, 1)],
+            &Pinhole::new(image_from_camera).with_kannala_brandt(kannala_brandt_a),
+        )
+        .build()?;
+    cache.process_store_events(entity_db.add_chunk(&Arc::new(chunk))?.iter());
+
+    // Warm the cache.
+    assert_pinholes(
+        &cache,
+        &entity_db,
+        &[
+            (1, Some(Some(kannala_brandt_a))),
+            (5, Some(Some(kannala_brandt_a))),
+        ],
+    );
+
+    // A new lens model at a later time.
+    let chunk = Chunk::builder(EntityPath::from("camera"))
+        .with_archetype_auto_row(
+            [(timeline, 3)],
+            &Pinhole::new(image_from_camera).with_kannala_brandt(kannala_brandt_b),
+        )
+        .build()?;
+    cache.process_store_events(entity_db.add_chunk(&Arc::new(chunk))?.iter());
+
+    assert_pinholes(
+        &cache,
+        &entity_db,
+        &[
+            (1, Some(Some(kannala_brandt_a))),
+            (3, Some(Some(kannala_brandt_b))),
+            (5, Some(Some(kannala_brandt_b))),
+        ],
+    );
+
+    // Updating only the lens model is a pinhole event too.
+    // Like any partial pinhole update, it resets the other fields, which leaves no intrinsics and thus no pinhole.
+    let chunk = Chunk::builder(EntityPath::from("camera"))
+        .with_archetype_auto_row(
+            [(timeline, 4)],
+            &Pinhole::update_fields().with_kannala_brandt(kannala_brandt_a),
+        )
+        .build()?;
+    cache.process_store_events(entity_db.add_chunk(&Arc::new(chunk))?.iter());
+
+    assert_pinholes(
+        &cache,
+        &entity_db,
+        &[
+            (1, Some(Some(kannala_brandt_a))),
+            (3, Some(Some(kannala_brandt_b))),
+            (4, None),
+            (5, None),
+        ],
+    );
 
     Ok(())
 }

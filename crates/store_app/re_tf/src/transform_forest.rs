@@ -826,6 +826,7 @@ mod tests {
                         [50.0, 100.0],
                     ),
                 resolution: Some([100.0, 200.0].into()),
+                kannala_brandt: None,
             },
             view_coordinates: archetypes::Pinhole::DEFAULT_CAMERA_XYZ,
         }
@@ -1482,6 +1483,54 @@ mod tests {
             "Expected warning about ignoring implicit root parent frame, got: {}",
             received_log.message
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_pinhole_tree_root_exposes_kannala_brandt() -> Result<(), Box<dyn std::error::Error>> {
+        let kannala_brandt = [0.05, -0.01, 0.004, -0.001];
+
+        let mut entity_db = EntityDb::new(StoreInfo::testing().store_id);
+        entity_db.add_chunk(&Arc::new(
+            Chunk::builder(EntityPath::from("world/fisheye"))
+                .with_archetype_auto_row(
+                    TimePoint::STATIC,
+                    &test_pinhole().with_kannala_brandt(kannala_brandt),
+                )
+                .build()?,
+        ))?;
+        entity_db.add_chunk(&Arc::new(
+            Chunk::builder(EntityPath::from("world/pinhole"))
+                .with_archetype_auto_row(TimePoint::STATIC, &test_pinhole())
+                .build()?,
+        ))?;
+
+        let query = LatestAtQuery::latest(TimelineName::log_tick());
+        let mut transform_cache = TransformResolutionCache::new(&entity_db);
+        transform_cache.ensure_timeline_is_initialized(
+            entity_db.storage_engine().store(),
+            query.timeline().unwrap(),
+        );
+        let transform_forest = TransformForest::new(&entity_db, &transform_cache, &query);
+        assert!(!transform_forest.any_missing_chunks());
+
+        let fisheye_root = transform_forest
+            .pinhole_tree_root_info(TransformFrameIdHash::from_entity_path(&EntityPath::from(
+                "world/fisheye",
+            )))
+            .expect("fisheye camera should be a pinhole tree root");
+        assert_eq!(
+            fisheye_root.pinhole_projection.kannala_brandt,
+            Some(components::KannalaBrandtCoefficients::from(kannala_brandt))
+        );
+
+        let pinhole_root = transform_forest
+            .pinhole_tree_root_info(TransformFrameIdHash::from_entity_path(&EntityPath::from(
+                "world/pinhole",
+            )))
+            .expect("pinhole camera should be a pinhole tree root");
+        assert_eq!(pinhole_root.pinhole_projection.kannala_brandt, None);
 
         Ok(())
     }

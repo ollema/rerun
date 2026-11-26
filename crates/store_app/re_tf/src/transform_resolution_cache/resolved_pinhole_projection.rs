@@ -33,4 +33,11 @@ pub struct ResolvedPinholeProjectionCached {
     pub image_from_camera: components::PinholeProjection,
 
     pub resolution: Option<components::Resolution>,
+
+    /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+    ///
+    /// `None` means an ideal pinhole camera.
+    /// Note that `Some([0, 0, 0, 0])` is the equidistant fisheye model, not a pinhole.
+    /// Non-finite coefficients are dropped with a warning during resolution.
+    pub kannala_brandt: Option<components::KannalaBrandtCoefficients>,
 }
