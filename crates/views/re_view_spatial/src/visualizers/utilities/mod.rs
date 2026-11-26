@@ -6,7 +6,7 @@ mod spatial_view_visualizer;
 mod textured_rect;
 mod transform_retrieval;
 
-pub use camera_warp::CameraWarp;
+pub use camera_warp::{CameraWarp, radius_without_transform};
 pub use labels::{
     LabeledBatch, UiLabel, UiLabelStyle, UiLabelTarget, process_labels_2d, process_labels_3d,
 };

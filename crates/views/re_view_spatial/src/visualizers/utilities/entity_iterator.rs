@@ -77,6 +77,7 @@ where
             annotations: annotations.find(entity_path),
             highlight: query.highlights.entity_outline_mask(entity_path.hash()),
             view_class_identifier: context_systems.view_class_identifier(),
+            camera_warp: transforms.camera_warp_for(transform_info.tree_root()),
         };
 
         let results = data_result.query_archetype_with_history::<A>(

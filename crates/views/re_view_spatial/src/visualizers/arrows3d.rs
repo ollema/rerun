@@ -11,7 +11,7 @@ use re_viewer_context::{
     VisualizerSystem, typed_fallback_for,
 };
 
-use super::utilities::LabeledBatch;
+use super::utilities::{LabeledBatch, radius_without_transform};
 use super::{SpatialViewVisualizerData, process_labels_3d, process_radius_slice};
 use crate::contexts::SpatialSceneVisualizerInstructionContext;
 // ---
@@ -56,9 +56,15 @@ impl Arrows3DVisualizer {
                 .single_transform_required_for_entity(entity_path, Arrows3D::name())
                 .as_affine3a();
 
+            // Warped arrows are transformed on the CPU.
+            let batch_world_from_obj = if ent_context.camera_warp.is_some() {
+                glam::Affine3A::IDENTITY
+            } else {
+                world_from_obj
+            };
             let mut line_batch = line_builder
                 .batch(entity_path.to_string())
-                .world_from_obj(world_from_obj)
+                .world_from_obj(batch_world_from_obj)
                 .outline_mask_ids(ent_context.highlight.overall)
                 .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
@@ -73,24 +79,42 @@ impl Arrows3DVisualizer {
                 let origin: glam::Vec3 = origin.0.into();
                 let end = origin + vector;
 
-                let segment = line_batch
-                    .add_segment(origin, end)
-                    .radius(radius)
-                    .color(color)
-                    .flags(
-                        LineStripFlags::STRIP_FLAG_COLOR_GRADIENT
-                            | LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE
-                            | LineStripFlags::STRIP_FLAG_CAP_START_ROUND
-                            | LineStripFlags::STRIP_FLAG_CAP_START_EXTEND_OUTWARDS,
-                    )
-                    .picking_instance_id(PickingLayerInstanceId(i as _));
-
-                if let Some(outline_mask_ids) = ent_context
+                let flags = LineStripFlags::STRIP_FLAG_COLOR_GRADIENT
+                    | LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE
+                    | LineStripFlags::STRIP_FLAG_CAP_START_ROUND
+                    | LineStripFlags::STRIP_FLAG_CAP_START_EXTEND_OUTWARDS;
+                let outline_mask_ids = ent_context
                     .highlight
                     .instances
                     .get(&Instance::from(i as u64))
-                {
-                    segment.outline_mask_ids(*outline_mask_ids);
+                    .copied();
+
+                if let Some(camera_warp) = ent_context.camera_warp {
+                    let radius = radius_without_transform(radius, world_from_obj);
+                    let points_in_view = [origin, end].map(|p| world_from_obj.transform_point3(p));
+                    for (warped_strip, flags) in
+                        camera_warp.warp_line_strip_with_flags(points_in_view, flags)
+                    {
+                        let strip = line_batch
+                            .add_strip(warped_strip.into_iter())
+                            .radius(radius)
+                            .color(color)
+                            .flags(flags)
+                            .picking_instance_id(PickingLayerInstanceId(i as _));
+                        if let Some(outline_mask_ids) = outline_mask_ids {
+                            strip.outline_mask_ids(outline_mask_ids);
+                        }
+                    }
+                } else {
+                    let segment = line_batch
+                        .add_segment(origin, end)
+                        .radius(radius)
+                        .color(color)
+                        .flags(flags)
+                        .picking_instance_id(PickingLayerInstanceId(i as _));
+                    if let Some(outline_mask_ids) = outline_mask_ids {
+                        segment.outline_mask_ids(outline_mask_ids);
+                    }
                 }
 
                 obj_space_bounding_box.extend(origin);

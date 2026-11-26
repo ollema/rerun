@@ -13,7 +13,7 @@ use re_viewer_context::{
 
 use super::{SpatialViewVisualizerData, process_radius_slice};
 use crate::contexts::SpatialSceneVisualizerInstructionContext;
-use crate::visualizers::utilities::{LabeledBatch, process_labels_3d};
+use crate::visualizers::utilities::{LabeledBatch, process_labels_3d, radius_without_transform};
 
 // ---
 
@@ -57,10 +57,16 @@ impl Lines3DVisualizer {
                 .single_transform_required_for_entity(entity_path, LineStrips3D::name())
                 .as_affine3a();
 
+            // Warped strips are transformed on the CPU.
+            let batch_world_from_obj = if ent_context.camera_warp.is_some() {
+                glam::Affine3A::IDENTITY
+            } else {
+                world_from_obj
+            };
             let mut line_batch = line_builder
                 .batch(entity_path.to_string())
                 .depth_offset(ent_context.depth_offset)
-                .world_from_obj(world_from_obj)
+                .world_from_obj(batch_world_from_obj)
                 .outline_mask_ids(ent_context.highlight.overall)
                 .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
@@ -70,20 +76,42 @@ impl Lines3DVisualizer {
             for (i, (strip, radius, &color)) in
                 itertools::izip!(&ent_data.strips, radii, &colors).enumerate()
             {
-                let lines = line_batch
-                    .add_strip(strip.iter().copied().map(Into::into))
-                    // Looped lines should be connected with rounded corners, so we always add outward extending caps.
-                    .flags(LineStripFlags::STRIP_FLAGS_OUTWARD_EXTENDING_ROUND_CAPS)
-                    .color(color)
-                    .radius(radius)
-                    .picking_instance_id(PickingLayerInstanceId(i as _));
-
-                if let Some(outline_mask_ids) = ent_context
+                // Looped lines should be connected with rounded corners, so we always add outward extending caps.
+                let flags = LineStripFlags::STRIP_FLAGS_OUTWARD_EXTENDING_ROUND_CAPS;
+                let outline_mask_ids = ent_context
                     .highlight
                     .instances
                     .get(&Instance::from(i as u64))
-                {
-                    lines.outline_mask_ids(*outline_mask_ids);
+                    .copied();
+
+                if let Some(camera_warp) = ent_context.camera_warp {
+                    let radius = radius_without_transform(radius, world_from_obj);
+                    let points_in_view = strip
+                        .iter()
+                        .map(|&point| world_from_obj.transform_point3(point.into()));
+                    for (warped_strip, flags) in
+                        camera_warp.warp_line_strip_with_flags(points_in_view, flags)
+                    {
+                        let lines = line_batch
+                            .add_strip(warped_strip.into_iter())
+                            .flags(flags)
+                            .color(color)
+                            .radius(radius)
+                            .picking_instance_id(PickingLayerInstanceId(i as _));
+                        if let Some(outline_mask_ids) = outline_mask_ids {
+                            lines.outline_mask_ids(outline_mask_ids);
+                        }
+                    }
+                } else {
+                    let lines = line_batch
+                        .add_strip(strip.iter().copied().map(Into::into))
+                        .flags(flags)
+                        .color(color)
+                        .radius(radius)
+                        .picking_instance_id(PickingLayerInstanceId(i as _));
+                    if let Some(outline_mask_ids) = outline_mask_ids {
+                        lines.outline_mask_ids(outline_mask_ids);
+                    }
                 }
 
                 for p in *strip {

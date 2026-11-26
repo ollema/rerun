@@ -15,7 +15,7 @@ use re_viewer_context::{
 
 use super::{SpatialViewVisualizerData, UiLabel, UiLabelStyle};
 use crate::contexts::TransformTreeContext;
-use crate::visualizers::utilities::format_transform_info_result;
+use crate::visualizers::utilities::{CameraWarp, format_transform_info_result};
 
 #[derive(Default)]
 pub struct TransformAxes3DVisualizer;
@@ -86,16 +86,20 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
             let mut transforms_to_draw: smallvec::SmallVec<[_; 1]> = transforms
                 .child_frames_for_entity(entity_path.hash())
                 .map(|(frame_id_hash, transform)| {
-                    let target_from_source = if let Some(target_from_camera) =
+                    let (target_from_source, tree_root) = if let Some(target_from_camera) =
                         transforms.target_from_pinhole_root(*frame_id_hash)
                     {
                         // Don't apply the from-2D transform if this is a pinhole, stick with the last known 3D.
-                        target_from_camera
+                        (target_from_camera, *frame_id_hash)
                     } else {
-                        transform.target_from_source
+                        (transform.target_from_source, transform.root)
                     };
 
-                    (*frame_id_hash, target_from_source.as_affine3a())
+                    (
+                        *frame_id_hash,
+                        target_from_source.as_affine3a(),
+                        transforms.camera_warp_for(tree_root),
+                    )
                 })
                 .collect();
 
@@ -112,7 +116,11 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
                     let root_id = root_from_target.root;
                     let root_from_target = root_from_target.target_from_source;
                     let target_from_root = root_from_target.inverse();
-                    transforms_to_draw.push((root_id, target_from_root.as_affine3a()));
+                    transforms_to_draw.push((
+                        root_id,
+                        target_from_root.as_affine3a(),
+                        transforms.camera_warp_for(root_id),
+                    ));
                 }
             }
 
@@ -131,15 +139,22 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
                         transforms.target_from_pinhole_root(transform_info.tree_root())
                     {
                         // Don't apply the from-2D transform if this is a pinhole, stick with the last known 3D.
-                        transforms_to_draw
-                            .insert(0, (frame_id_hash, target_from_camera.as_affine3a()));
+                        transforms_to_draw.insert(
+                            0,
+                            (
+                                frame_id_hash,
+                                target_from_camera.as_affine3a(),
+                                transforms.camera_warp_for(transform_info.tree_root()),
+                            ),
+                        );
                     } else {
+                        let camera_warp = transforms.camera_warp_for(transform_info.tree_root());
                         transforms_to_draw.insert_many(
                             0,
                             transform_info
                                 .target_from_instances()
                                 .iter()
-                                .map(|t| (frame_id_hash, t.as_affine3a())),
+                                .map(|t| (frame_id_hash, t.as_affine3a(), camera_warp)),
                         );
                     }
                 }
@@ -211,7 +226,7 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
                 .into();
 
             // Draw axes for each instance
-            for (instance_index, (label_id_hash, world_from_obj)) in
+            for (instance_index, (label_id_hash, world_from_obj, camera_warp)) in
                 transforms_to_draw.iter().enumerate()
             {
                 if show_frame_label {
@@ -266,6 +281,7 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
                     Axes::Xyz,
                     outline_mask,
                     instance_index as u64,
+                    *camera_warp,
                 );
             }
         }
@@ -308,14 +324,22 @@ pub fn add_axis_arrows(
     axes: Axes,
     outline_mask_ids: re_renderer::OutlineMaskPreference,
     instance_index: u64,
+    camera_warp: Option<&CameraWarp>,
 ) {
     use re_renderer::renderer::LineStripFlags;
 
     let line_radius = re_renderer::Size::new_ui_points(1.0);
+    let flags =
+        LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE | LineStripFlags::STRIP_FLAG_CAP_START_ROUND;
 
     let mut line_batch = line_builder
         .batch(ent_path.map_or_else(|| "axis_arrows".to_owned(), |p| p.to_string()))
-        .world_from_obj(world_from_obj)
+        // Warped axes are transformed on the CPU.
+        .world_from_obj(if camera_warp.is_some() {
+            glam::Affine3A::IDENTITY
+        } else {
+            world_from_obj
+        })
         .triangle_cap_length_factor(10.0)
         .triangle_cap_width_factor(3.0)
         .outline_mask_ids(outline_mask_ids)
@@ -324,34 +348,40 @@ pub fn add_axis_arrows(
         ));
     let picking_instance_id = re_renderer::PickingLayerInstanceId(instance_index);
 
-    line_batch
-        .add_segment(glam::Vec3::ZERO, glam::Vec3::X * axis_length)
-        .radius(line_radius)
-        .color(tokens.axis_color_x)
-        .flags(
-            LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE
-                | LineStripFlags::STRIP_FLAG_CAP_START_ROUND,
-        )
-        .picking_instance_id(picking_instance_id);
-    line_batch
-        .add_segment(glam::Vec3::ZERO, glam::Vec3::Y * axis_length)
-        .radius(line_radius)
-        .color(tokens.axis_color_y)
-        .flags(
-            LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE
-                | LineStripFlags::STRIP_FLAG_CAP_START_ROUND,
-        )
-        .picking_instance_id(picking_instance_id);
-    if axes == Axes::Xyz {
-        line_batch
-            .add_segment(glam::Vec3::ZERO, glam::Vec3::Z * axis_length)
-            .radius(line_radius)
-            .color(tokens.axis_color_z)
-            .flags(
-                LineStripFlags::STRIP_FLAG_CAP_END_TRIANGLE
-                    | LineStripFlags::STRIP_FLAG_CAP_START_ROUND,
-            )
-            .picking_instance_id(picking_instance_id);
+    let axes = match axes {
+        Axes::Xy => &[
+            (glam::Vec3::X, tokens.axis_color_x),
+            (glam::Vec3::Y, tokens.axis_color_y),
+        ][..],
+        Axes::Xyz => &[
+            (glam::Vec3::X, tokens.axis_color_x),
+            (glam::Vec3::Y, tokens.axis_color_y),
+            (glam::Vec3::Z, tokens.axis_color_z),
+        ][..],
+    };
+    for &(axis, color) in axes {
+        let end = axis * axis_length;
+        if let Some(camera_warp) = camera_warp {
+            let points_in_view =
+                [glam::Vec3::ZERO, end].map(|p| world_from_obj.transform_point3(p));
+            for (warped_strip, flags) in
+                camera_warp.warp_line_strip_with_flags(points_in_view, flags)
+            {
+                line_batch
+                    .add_strip(warped_strip.into_iter())
+                    .radius(line_radius)
+                    .color(color)
+                    .flags(flags)
+                    .picking_instance_id(picking_instance_id);
+            }
+        } else {
+            line_batch
+                .add_segment(glam::Vec3::ZERO, end)
+                .radius(line_radius)
+                .color(color)
+                .flags(flags)
+                .picking_instance_id(picking_instance_id);
+        }
     }
 }
 

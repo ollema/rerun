@@ -574,6 +574,7 @@ pub fn draw_origin_axes(
         axes,
         re_renderer::OutlineMaskPreference::NONE,
         re_log_types::Instance::ALL.get(),
+        None,
     );
 
     // If we are showing the axes for the space, then add the space origin to the region of interest, but not the scene bounding box.
