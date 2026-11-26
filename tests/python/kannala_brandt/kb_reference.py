@@ -149,7 +149,7 @@ def valid_theta(k: npt.ArrayLike) -> float:
 
 def theta_from_theta_d(td: npt.ArrayLike, k: npt.ArrayLike) -> F64Array:
     """
-    Invert `θ_d(θ)` on [0, θ_valid] with a bracketed Newton iteration that falls back to bisection.
+    Invert `θ_d(θ)` on [0, θ_valid] with a safeguarded Newton iteration that falls back to bisection.
 
     Returns NaN for negative, non-finite or out-of-range (`θ_d > θ_d(θ_valid)`) inputs.
     """
@@ -165,18 +165,22 @@ def theta_from_theta_d(td: npt.ArrayLike, k: npt.ArrayLike) -> F64Array:
     lo = np.zeros_like(target)
     hi = np.full_like(target, theta_max)
     theta = np.clip(target, 0.0, theta_max)
+    last_step = hi - lo
     for _ in range(_NEWTON_MAX_ITERATIONS):
         f = theta_d(theta, k) - target
         lo = np.where(f < 0.0, theta, lo)
         hi = np.where(f > 0.0, theta, hi)
         slope = dtheta_d(theta, k)
         with np.errstate(divide="ignore", invalid="ignore"):
-            newton = theta - f / slope
-        use_newton = (slope > 0.0) & (newton >= lo) & (newton <= hi)
-        new_theta = np.where(f == 0.0, theta, np.where(use_newton, newton, 0.5 * (lo + hi)))
-        converged = bool(np.all(np.abs(new_theta - theta) <= 2e-15))
-        theta = new_theta
-        if converged:
+            newton_step = f / slope
+        newton = theta - newton_step
+        # Newton must stay in the bracket and at least halve the step; otherwise it can bounce
+        # between both ends of the bracket without converging where θ_d bends strongly (near a fold).
+        use_newton = (slope > 0.0) & (newton >= lo) & (newton <= hi) & (2.0 * np.abs(newton_step) <= np.abs(last_step))
+        step = np.where(f == 0.0, 0.0, np.where(use_newton, newton_step, theta - 0.5 * (lo + hi)))
+        theta = theta - step
+        last_step = step
+        if bool(np.all(np.abs(step) <= 2e-15)):
             break
 
     result[ok] = theta

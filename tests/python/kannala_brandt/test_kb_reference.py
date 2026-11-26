@@ -99,6 +99,15 @@ def test_round_trip(calibration: Calibration) -> None:
 
 
 @pytest.mark.parametrize("calibration", ALL_CALIBRATIONS, ids=CALIBRATION_IDS)
+def test_theta_from_theta_d_dense_scan(calibration: Calibration) -> None:
+    # Dense enough to hit narrow bands where an unguarded Newton iteration bounces without converging
+    # (around θ = 94.807° for surround).
+    k = calibration.coefficients
+    theta = np.linspace(0.0, kb.valid_theta(k) - 1e-3, 2_000_001)
+    np.testing.assert_allclose(kb.theta_from_theta_d(kb.theta_d(theta, k), k), theta, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("calibration", ALL_CALIBRATIONS, ids=CALIBRATION_IDS)
 def test_ray_warp_matches_kannala_brandt_through_a_pinhole(calibration: Calibration) -> None:
     rng = np.random.default_rng(4)
     k = calibration.coefficients
