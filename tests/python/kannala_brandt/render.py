@@ -17,6 +17,7 @@ pixi run uvpy -m tests.python.kannala_brandt.render --calib all
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +29,7 @@ import numpy.typing as npt
 
 from . import kb_reference as kb
 from .calibrations import CALIBRATIONS
-from .kb_reference import F64Array
+from .kb_reference import Calibration, F64Array
 from .scene import LANE_HALF_WIDTH, LANE_X_RANGE, LANE_Y, Color, Pose, Scene, make_scene
 
 DEFAULT_OUT_DIR = Path(__file__).parent / "out"
@@ -53,6 +54,14 @@ class Rendering:
 def pixel_centers(width: int, height: int) -> F64Array:
     u, v = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
     return np.stack([u, v], axis=-1).reshape(-1, 2)
+
+
+@functools.cache
+def camera_rays(calibration: Calibration) -> F64Array:
+    """Read-only `(height · width, 3)` camera-space rays through all pixel centers; NaN where there is no ray."""
+    rays = kb.unproject(calibration, pixel_centers(calibration.width, calibration.height))
+    rays.flags.writeable = False
+    return rays
 
 
 def _ground_color(points: F64Array) -> F64Array:
@@ -88,7 +97,7 @@ def render(scene: Scene, pose: Pose | None = None) -> Rendering:
     calibration = scene.calibration
     w, h = calibration.width, calibration.height
 
-    rays_camera = kb.unproject(calibration, pixel_centers(w, h))
+    rays_camera = camera_rays(calibration)
     has_ray = np.all(np.isfinite(rays_camera), axis=-1)
     directions = np.where(has_ray[:, None], rays_camera, 0.0) @ pose.rotation.T
     origin = pose.translation

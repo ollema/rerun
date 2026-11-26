@@ -15,6 +15,8 @@ The scripts are modules of the `tests.python.kannala_brandt` package, so run the
 | `kb_reference_vectors.json` | Committed output of `export_vectors.py`; a test checks it is up to date |
 | `scene.py` | Camera poses and the three synthetic scenes: boxes, lane lines and markers at chosen angles θ |
 | `render.py` | Ray-casts the scenes through the reference model, and writes images, overlays and reference polylines to `out/` |
+| `make_video.py` | Encodes 30 frames (2 s at 15 fps) with a moving camera as H.264 High profile without B-frames, and checks the result with `ffprobe` |
+| `log_scene.py` | Logs a scene to Rerun: the camera, its image or video, the 3D content, and the 2D oracle (the reference projection, in dark grey) |
 | `test_kb_reference.py` | Tests of everything above |
 
 ## The model
@@ -53,4 +55,16 @@ pixi run uvpy -m tests.python.kannala_brandt.export_vectors
 
 # Render the scenes, overlays and reference polylines into out/ (git-ignored):
 pixi run uvpy -m tests.python.kannala_brandt.render --calib all
+
+# Make a video (needs ffmpeg and ffprobe on PATH, or --ffmpeg/--ffprobe):
+pixi run uvpy -m tests.python.kannala_brandt.make_video --calib front_wide --out /tmp/kb_front.mp4
+
+# Log a still image to an .rrd, with a plain pinhole camera (the "before" state):
+pixi run uvpy -m tests.python.kannala_brandt.log_scene --calib rear_side --pinhole-only --out /tmp/kb_rear_before.rrd
+
+# Log a video to a viewer; without a path, --video uses (and if needed makes) out/<calib>.mp4:
+pixi run uvpy -m tests.python.kannala_brandt.log_scene --calib front_wide --video
 ```
+
+`log_scene.py` logs the Kannala-Brandt coefficients unless `--pinhole-only` is given.
+If the Rerun SDK doesn't support them yet, it warns and logs a plain pinhole.

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,10 @@ import cv2
 import numpy as np
 import pytest
 
-from . import export_vectors, render
+import rerun as rr
+from rerun.chunk import RrdReader
+
+from . import export_vectors, log_scene, make_video, render
 from . import kb_reference as kb
 from .calibrations import CALIBRATIONS, REAR_SIDE, SURROUND
 from .kb_reference import Calibration, F64Array
@@ -391,3 +395,40 @@ def test_render_calibration_writes_outputs(tmp_path: Path) -> None:
     assert np.any(image != overlay)
     reference = json.loads(paths[2].read_text(encoding="utf-8"))
     assert reference["calibration"]["name"] == "rear_side"
+
+
+# --- Video and Rerun logging --------------------------------------------------------------------------------------------
+
+
+def logged_entity_paths(path: Path, scene: Scene, *, video: Path | None = None) -> set[str]:
+    with rr.RecordingStream(log_scene.APP_ID, make_default=False, make_thread_default=False) as rec:
+        rec.save(path)
+        log_scene.log_scene(rec, scene, kannala_brandt=False, video=video)
+    return set(RrdReader(path).stream().collect().schema().entity_paths())
+
+
+EXPECTED_ENTITY_PATHS = {
+    "/world",
+    "/world/boxes",
+    "/world/lines",
+    "/world/markers",
+    "/world/camera",
+    "/world/camera/oracle/edges",
+    "/world/camera/oracle/markers",
+}
+
+
+def test_log_scene_writes_an_rrd(tmp_path: Path) -> None:
+    assert logged_entity_paths(tmp_path / "scene.rrd", make_scene("rear_side")) >= EXPECTED_ENTITY_PATHS
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg and ffprobe"
+)
+def test_video_is_h264_high_without_b_frames_and_can_be_logged(tmp_path: Path) -> None:
+    video = tmp_path / "rear_side.mp4"
+    make_video.make_video("rear_side", video, num_frames=3)
+    info = make_video.check_video(video, "rear_side", num_frames=3)
+    assert (info.codec_name, info.profile, info.has_b_frames) == ("h264", "High", 0)
+
+    assert logged_entity_paths(tmp_path / "video.rrd", make_scene("rear_side"), video=video) >= EXPECTED_ENTITY_PATHS
