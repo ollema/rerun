@@ -53,8 +53,10 @@ impl PinholeWrapper {
         }
     }
 
-    /// Returns x, y, and depth in image/pixel coordinates.
-    pub fn project_onto_2d(&self, point_in_world: Vec3) -> Vec3 {
+    /// Returns x, y, and depth in image/pixel coordinates, see [`Pinhole::project`].
+    ///
+    /// Returns `None` for points that a Kannala-Brandt camera can't see.
+    pub fn project_onto_2d(&self, point_in_world: Vec3) -> Option<Vec3> {
         let point_in_cam = self.cam_from_world().transform_point3(point_in_world);
 
         // The pinhole view-coordinates are important here because they define how the image plane is aligned
@@ -71,5 +73,87 @@ impl PinholeWrapper {
             image_view_coordinates().from_other(&self.pinhole_view_coordinates) * point_in_cam;
 
         self.pinhole.project(point_in_image_unprojected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use re_camera_models::KannalaBrandt;
+
+    use super::*;
+
+    /// A Kannala-Brandt camera with a rotated and translated pose,
+    /// whose camera space is RUB rather than the image's RDF.
+    fn camera(
+        coefficients: [f32; 4],
+        focal_length: f32,
+        principal_point: glam::Vec2,
+        resolution: glam::Vec2,
+    ) -> PinholeWrapper {
+        PinholeWrapper {
+            pinhole_child_frame_id: TransformFrameIdHash::entity_path_hierarchy_root(),
+            ent_path: EntityPath::from("camera"),
+            pinhole_view_coordinates: ViewCoordinates::RUB,
+            world_from_camera: IsoTransform::from_rotation_translation(
+                glam::Quat::from_axis_angle(glam::vec3(1.0, 2.0, 0.5).normalize_or_zero(), 0.4),
+                glam::vec3(1.0, -2.0, 0.5),
+            ),
+            pinhole: Pinhole {
+                image_from_camera: glam::Mat3::from_cols(
+                    glam::vec3(focal_length, 0.0, 0.0),
+                    glam::vec3(0.0, focal_length, 0.0),
+                    principal_point.extend(1.0),
+                ),
+                resolution,
+                kannala_brandt: Some(
+                    KannalaBrandt::new(coefficients).expect("finite coefficients"),
+                ),
+            },
+            picture_plane_distance: 1.0,
+        }
+    }
+
+    /// The `front_wide` calibration from `tests/python/kannala_brandt/calibrations.py`.
+    fn front_wide_camera() -> PinholeWrapper {
+        camera(
+            [-0.035, 0.040, -0.035, 0.010],
+            938.0,
+            glam::vec2(962.0, 116.0),
+            glam::vec2(1924.0, 304.0),
+        )
+    }
+
+    /// The 3D-to-2D hover dot lands on the Kannala-Brandt pixel of the hovered point.
+    #[test]
+    fn hover_dot_lands_on_the_kannala_brandt_pixel() {
+        let camera = front_wide_camera();
+        let model = camera
+            .pinhole
+            .kannala_brandt
+            .expect("Kannala-Brandt camera");
+
+        // 70° off the optical axis, i.e. far into the distorted image border, 3 units away.
+        let theta = 70_f64.to_radians();
+        let point_in_rdf = 3.0 * glam::dvec3(theta.sin(), 0.0, theta.cos());
+        let rub_from_rdf = glam::DVec3::new(1.0, -1.0, -1.0);
+        let point_in_world = camera
+            .world_from_camera
+            .transform_point3((point_in_rdf * rub_from_rdf).as_vec3());
+
+        let expected_pixel = model.project_normalized(point_in_rdf).expect("visible") * 938.0
+            + glam::dvec2(962.0, 116.0);
+        let projected = camera
+            .project_onto_2d(point_in_world)
+            .expect("the camera sees the point");
+        assert!(
+            projected.truncate().as_dvec2().distance(expected_pixel) < 1e-2,
+            "{projected} should be at {expected_pixel}"
+        );
+        assert!((projected.z - 3.0).abs() < 1e-4, "{projected}");
+
+        let behind_the_camera = camera
+            .world_from_camera
+            .transform_point3(glam::vec3(0.0, 0.0, 3.0));
+        assert_eq!(camera.project_onto_2d(behind_the_camera), None);
     }
 }

@@ -132,10 +132,7 @@ impl CamerasVisualizer {
             return Err(CameraError::InvalidResolution);
         }
 
-        let pinhole = crate::Pinhole {
-            image_from_camera: (*resolved_pinhole.image_from_camera).into(),
-            resolution: glam::vec2(w, h),
-        };
+        let pinhole = crate::Pinhole::from_resolved(resolved_pinhole, glam::vec2(w, h));
 
         // If the camera is the target frame of a 2D view, there is nothing for us to display.
         if transforms.target_frame() == pinhole_child_frame_id && view_kind == SpaceKind::TwoD {
@@ -175,17 +172,19 @@ impl CamerasVisualizer {
         });
 
         // Setup a RDF frustum (for non-RDF we apply a transformation matrix later).
+        // Kannala-Brandt cameras get the frustum of an ideal pinhole camera with the same intrinsics.
+        let unproject = |pixel| pinhole.unproject_as_ideal_pinhole(pixel);
         let corners = [
-            pinhole.unproject(vec3(0.0, 0.0, z)),
-            pinhole.unproject(vec3(0.0, h, z)),
-            pinhole.unproject(vec3(w, h, z)),
-            pinhole.unproject(vec3(w, 0.0, z)),
+            unproject(vec3(0.0, 0.0, z)),
+            unproject(vec3(0.0, h, z)),
+            unproject(vec3(w, h, z)),
+            unproject(vec3(w, 0.0, z)),
         ];
 
         let up_triangle = [
-            pinhole.unproject(vec3(0.4 * w, 0.0, z)),
-            pinhole.unproject(vec3(0.5 * w, -0.1 * w, z)),
-            pinhole.unproject(vec3(0.6 * w, 0.0, z)),
+            unproject(vec3(0.4 * w, 0.0, z)),
+            unproject(vec3(0.5 * w, -0.1 * w, z)),
+            unproject(vec3(0.6 * w, 0.0, z)),
         ];
 
         let strips = vec![

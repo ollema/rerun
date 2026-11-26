@@ -639,7 +639,9 @@ fn show_projections_from_2d_space(
                 } else {
                     cam.picture_plane_distance
                 };
-                let stop_in_image_plane = cam.pinhole.unproject(glam::vec3(pos.x, pos.y, depth));
+                let stop_in_image_plane = cam
+                    .pinhole
+                    .unproject_as_ideal_pinhole(glam::vec3(pos.x, pos.y, depth));
 
                 let world_from_image = glam::Affine3A::from(cam.world_from_camera)
                     * glam::Affine3A::from_mat3(

@@ -124,9 +124,9 @@ impl SpatialView2D {
                         query: query.latest_at_query(),
                         annotation_context: None,
                     };
-                    Pinhole {
-                        image_from_camera: pinhole.image_from_camera.0.into(),
-                        resolution: pinhole
+                    Pinhole::from_resolved(
+                        pinhole,
+                        pinhole
                             .resolution
                             .unwrap_or_else(|| {
                                 typed_fallback_for(
@@ -135,7 +135,7 @@ impl SpatialView2D {
                                 )
                             })
                             .into(),
-                    }
+                    )
                 });
 
         let (response, painter) =
@@ -372,6 +372,7 @@ fn setup_target_config(
                 principal_point.extend(1.0),
             ),
             resolution,
+            kannala_brandt: None,
         }
     };
     let pinhole_rect = Rect::from_min_size(

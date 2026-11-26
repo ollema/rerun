@@ -247,7 +247,7 @@ pub fn picking(
                         .map(|cam| {
                             (
                                 cam.pinhole_child_frame_id,
-                                hovered_point.map(|pos| cam.project_onto_2d(pos)),
+                                hovered_point.and_then(|pos| cam.project_onto_2d(pos)),
                             )
                         })
                         .collect(),
