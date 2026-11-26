@@ -112,6 +112,36 @@ use ::std::borrow::Cow;
 ///   <img src="https://static.rerun.io/pinhole_perspective/317e2de6d212b238dcdad5b67037e9e2a2afafa0/full.png" width="640">
 /// </picture>
 /// </center>
+///
+/// ### Fisheye camera with Kannala-Brandt lens distortion
+/// ```ignore
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let rec = rerun::RecordingStreamBuilder::new(
+///         "rerun_example_pinhole_kannala_brandt",
+///     )
+///     .spawn()?;
+///
+///     // `[k1, k2, k3, k4]` are the coefficients `D` of `cv2.fisheye.calibrate`.
+///     // For calibration files with 6 coefficients, pass the first 4.
+///     rec.log(
+///         "world/camera",
+///         &rerun::Pinhole::from_focal_length_and_resolution(
+///             [400.0, 400.0],
+///             [1280.0, 800.0],
+///         )
+///         .with_kannala_brandt([0.05, -0.01, 0.004, -0.001]),
+///     )?;
+///     rec.log(
+///         "world/box",
+///         &rerun::Boxes3D::from_centers_and_half_sizes(
+///             [(0.0, 0.0, 3.0)],
+///             [(2.0, 1.0, 1.0)],
+///         ),
+///     )?;
+///
+///     Ok(())
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Default, ::re_byte_size::SizeBytes)]
 pub struct Pinhole {
     /// Camera projection, from image coordinates to view coordinates.

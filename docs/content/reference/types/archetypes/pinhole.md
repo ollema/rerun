@@ -77,3 +77,7 @@ snippet: archetypes/pinhole_projections
   <img src="https://static.rerun.io/pinhole-projections/ceb1b4124e111b5d0a786dd48909a1cbb52eca4c/full.png" alt="3D view of colored spheres, a red wireframe box and a checkerboard pinhole camera, beside the 2D camera view of their projection">
 </picture>
 
+### Fisheye camera with Kannala-Brandt lens distortion
+
+snippet: archetypes/pinhole_kannala_brandt
+
