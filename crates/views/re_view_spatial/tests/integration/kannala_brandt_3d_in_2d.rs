@@ -46,6 +46,16 @@ const REAR_SIDE: Calibration = Calibration {
     snapshot_size: [900.0, 280.0],
 };
 
+/// Sees more than a hemisphere: its distortion folds over at an incidence angle of about 113.6°.
+const SURROUND: Calibration = Calibration {
+    name: "surround",
+    resolution: [832.0, 576.0],
+    focal_length: 198.0,
+    principal_point: [416.0, 288.0],
+    coefficients: [0.068, 0.002, 0.004, -0.0017],
+    snapshot_size: [600.0, 420.0],
+};
+
 impl Calibration {
     fn model(&self) -> KannalaBrandt {
         KannalaBrandt::new(self.coefficients).expect("finite coefficients")
@@ -348,6 +358,12 @@ fn test_kannala_brandt_3d_in_2d_rear_side() {
     test_snapshot(&REAR_SIDE);
 }
 
+/// The line behind the camera shows up at both sides, beyond 90° from the optical axis.
+#[test]
+fn test_kannala_brandt_3d_in_2d_surround() {
+    test_snapshot(&SURROUND);
+}
+
 // --- Pixel check ---
 
 const MARKER_COLOR: u32 = 0xFF00FFFF;
@@ -518,6 +534,11 @@ fn test_kannala_brandt_3d_in_2d_pixels_front_wide() {
 #[test]
 fn test_kannala_brandt_3d_in_2d_pixels_rear_side() {
     test_marker_pixels(&REAR_SIDE);
+}
+
+#[test]
+fn test_kannala_brandt_3d_in_2d_pixels_surround() {
+    test_marker_pixels(&SURROUND);
 }
 
 // --- Unsupported content ---
