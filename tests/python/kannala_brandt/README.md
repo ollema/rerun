@@ -13,6 +13,8 @@ The scripts are modules of the `tests.python.kannala_brandt` package, so run the
 | `calibrations.py` | The test calibrations `front_wide`, `rear_side` and `surround` |
 | `export_vectors.py` | Writes `kb_reference_vectors.json`, the reference vectors for the Rust tests |
 | `kb_reference_vectors.json` | Committed output of `export_vectors.py`; a test checks it is up to date |
+| `scene.py` | Camera poses and the three synthetic scenes: boxes, lane lines and markers at chosen angles θ |
+| `render.py` | Ray-casts the scenes through the reference model, and writes images, overlays and reference polylines to `out/` |
 | `test_kb_reference.py` | Tests of everything above |
 
 ## The model
@@ -28,6 +30,18 @@ The distorted angle is `θ_d = θ · (1 + k1·θ² + k2·θ⁴ + k3·θ⁶ + k4�
 
 OpenCV is used as the reference only where it is valid: θ < 90°, θ below the fold and, for unprojection, `θ_d < π/2`.
 
+## Scenes
+
+The world is FLU (z up, ground at z = 0), and cameras are RDF.
+
+- **`front_wide`:** a forward camera, with boxes at both image edges and a straight line across the whole field of view.
+- **`rear_side`:** a rear-left camera whose `θ_d` folds at 50.8°.
+  The `fold_line` runs from θ = 30° to 80°, and markers beyond the fold must not appear.
+- **`surround`:** a camera that sees beyond 180°, with the `behind_plane` box straddling its z = 0 plane and markers up to θ = 110°.
+
+In the overlays, the reference polylines and marker crosses are drawn over the ray-cast image.
+They should line up exactly, and nothing should be mirrored.
+
 ## Commands
 
 ```sh
@@ -36,4 +50,7 @@ pixi run uvpy -m pytest tests/python/kannala_brandt
 
 # Regenerate the reference vectors after changing the model or the calibrations:
 pixi run uvpy -m tests.python.kannala_brandt.export_vectors
+
+# Render the scenes, overlays and reference polylines into out/ (git-ignored):
+pixi run uvpy -m tests.python.kannala_brandt.render --calib all
 ```
