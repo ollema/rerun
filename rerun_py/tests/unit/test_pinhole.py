@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import itertools
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pytest
 import rerun as rr
-from rerun.components import PinholeProjectionBatch, ResolutionBatch, ViewCoordinatesBatch
+from rerun.components import (
+    KannalaBrandtCoefficientsBatch,
+    PinholeProjectionBatch,
+    ResolutionBatch,
+    ViewCoordinatesBatch,
+)
 
 if TYPE_CHECKING:
-    from rerun.encodings import Mat3x3Like, Vec2DLike, ViewCoordinatesLike
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    from rerun.encodings import Mat3x3Like, Vec2DLike, Vec4DLike, ViewCoordinatesLike
+
+# The rear_side test calibration of `tests/python/kannala_brandt/`.
+KANNALA_BRANDT = [-0.02, -0.3, 0.8, -0.8]
 
 
 def test_pinhole() -> None:
@@ -47,5 +59,87 @@ def test_pinhole() -> None:
         )
 
 
-if __name__ == "__main__":
-    test_pinhole()
+@pytest.fixture
+def strict() -> Iterator[None]:
+    was_strict = rr.strict_mode()
+    rr.set_strict_mode(True)
+    yield
+    rr.set_strict_mode(was_strict)
+
+
+@pytest.mark.usefixtures("strict")
+@pytest.mark.parametrize(
+    "kannala_brandt",
+    [KANNALA_BRANDT, tuple(KANNALA_BRANDT), np.array(KANNALA_BRANDT), np.array(KANNALA_BRANDT, dtype=np.float32)],
+)
+def test_pinhole_kannala_brandt(kannala_brandt: Vec4DLike) -> None:
+    arch = rr.Pinhole(focal_length=800, width=962, height=288, kannala_brandt=kannala_brandt)
+    assert arch.kannala_brandt == KannalaBrandtCoefficientsBatch._converter(KANNALA_BRANDT)
+
+
+@pytest.mark.usefixtures("strict")
+def test_pinhole_without_kannala_brandt() -> None:
+    assert rr.Pinhole(focal_length=800, width=962, height=288).kannala_brandt is None
+
+
+@pytest.mark.usefixtures("strict")
+@pytest.mark.parametrize(
+    "kannala_brandt",
+    [
+        KANNALA_BRANDT[:3],
+        [*KANNALA_BRANDT, 0.0, 0.0],
+        [[*KANNALA_BRANDT]],
+        [-0.02, float("nan"), 0.8, -0.8],
+        [-0.02, float("inf"), 0.8, -0.8],
+        [-0.02, 1e39, 0.8, -0.8],  # Finite as float64, but not as float32.
+        [-0.02, None, 0.8, -0.8],
+        ["a", "b", "c", "d"],
+    ],
+)
+def test_pinhole_invalid_kannala_brandt(kannala_brandt: Any) -> None:
+    with pytest.raises(ValueError, match="kannala_brandt"):
+        rr.Pinhole(focal_length=800, width=962, height=288, kannala_brandt=kannala_brandt)
+
+
+def test_pinhole_invalid_kannala_brandt_without_strict_mode() -> None:
+    was_strict = rr.strict_mode()
+    rr.set_strict_mode(False)
+    try:
+        with pytest.warns(rr.error_utils.RerunWarning, match="kannala_brandt"):
+            arch = rr.Pinhole(focal_length=800, width=962, height=288, kannala_brandt=KANNALA_BRANDT[:3])
+    finally:
+        rr.set_strict_mode(was_strict)
+
+    # The camera is still logged, but without a lens model.
+    assert arch.image_from_camera is not None
+    assert arch.kannala_brandt is None
+
+
+@pytest.mark.usefixtures("strict")
+def test_pinhole_kannala_brandt_from_fields() -> None:
+    arch = rr.Pinhole.from_fields(kannala_brandt=KANNALA_BRANDT)
+    assert arch.kannala_brandt == KannalaBrandtCoefficientsBatch._converter(KANNALA_BRANDT)
+    assert arch.image_from_camera is None
+
+
+def test_pinhole_kannala_brandt_rrd_round_trip(tmp_path: Path) -> None:
+    with rr.RecordingStream("rerun_example_pinhole_kannala_brandt", recording_id="kb") as recording:
+        recording.save(tmp_path / "kb.rrd")
+        recording.log(
+            "camera", rr.Pinhole(focal_length=800, width=962, height=288, kannala_brandt=KANNALA_BRANDT), static=True
+        )
+    with rr.RecordingStream("rerun_example_pinhole_kannala_brandt", recording_id="pinhole") as recording:
+        recording.save(tmp_path / "pinhole.rrd")
+        recording.log("camera", rr.Pinhole(focal_length=800, width=962, height=288), static=True)
+
+    with rr.server.Server(host="127.0.0.1", datasets={"cameras": tmp_path}) as server:
+        dataset = server.client().get_dataset("cameras")
+        kb_table = dataset.filter_segments("kb").reader(index=None).to_arrow_table()
+        pinhole_table = dataset.filter_segments("pinhole").reader(index=None).to_arrow_table()
+
+    column = "/camera:Pinhole:kannala_brandt"
+    # One row, holding a batch of one component.
+    assert kb_table.column(column).to_pylist() == [[[np.float32(k).item() for k in KANNALA_BRANDT]]]
+    # The dataset schema is shared by both recordings, so the column exists but is null.
+    assert pinhole_table.column(column).to_pylist() == [None]
+    assert pinhole_table.column("/camera:Pinhole:image_from_camera").to_pylist() != [None]

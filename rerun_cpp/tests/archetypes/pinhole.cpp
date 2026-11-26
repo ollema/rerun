@@ -65,3 +65,21 @@ SCENARIO(
         test_compare_archetype_serialization(from_manual, from_builder);
     }
 }
+
+SCENARIO("Pinhole archetype with Kannala-Brandt coefficients", TEST_TAG) {
+    GIVEN("Constructed from builder and manually") {
+        auto from_builder = Pinhole::from_focal_length_and_resolution({1.f, 2.f}, {3.f, 4.f})
+                                .with_kannala_brandt({-0.02f, -0.3f, 0.8f, -0.8f});
+
+        Pinhole from_manual = Pinhole::from_focal_length_and_resolution({1.f, 2.f}, {3.f, 4.f});
+        from_manual.kannala_brandt = rerun::ComponentBatch::from_loggable(
+                                         rerun::components::KannalaBrandtCoefficients(
+                                             rerun::encodings::Vec4D(-0.02f, -0.3f, 0.8f, -0.8f)
+                                         ),
+                                         Pinhole::Descriptor_kannala_brandt
+        )
+                                         .value_or_throw();
+
+        test_compare_archetype_serialization(from_manual, from_builder);
+    }
+}
