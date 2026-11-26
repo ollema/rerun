@@ -143,6 +143,7 @@ doc-valid-idents = [
   "MuJoCo",
   "NaN",
   "OBJ",
+  "OpenCV",
   "OpenGL",
   "OpenID",
   "PyPI",

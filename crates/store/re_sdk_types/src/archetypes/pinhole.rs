@@ -131,6 +131,16 @@ pub struct Pinhole {
     /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
     pub resolution: Option<SerializedComponentBatch>,
 
+    /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+    ///
+    /// If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+    /// and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+    ///
+    /// Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+    ///
+    /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+    pub kannala_brandt: Option<SerializedComponentBatch>,
+
     /// Sets the camera orientation convention.
     ///
     /// All common values are available as constants on the [`components::ViewCoordinates`][crate::components::ViewCoordinates] class.
@@ -214,6 +224,20 @@ impl Pinhole {
                 archetype: Some("rerun.archetypes.Pinhole".into()),
                 component: "Pinhole:resolution".into(),
                 component_type: Some("rerun.components.Resolution".into()),
+            });
+        (*DESCRIPTOR).clone()
+    }
+
+    /// Returns the [`ComponentDescriptor`] for [`Self::kannala_brandt`].
+    ///
+    /// The corresponding component is [`crate::components::KannalaBrandtCoefficients`].
+    #[inline]
+    pub fn descriptor_kannala_brandt() -> ComponentDescriptor {
+        static DESCRIPTOR: std::sync::LazyLock<ComponentDescriptor> =
+            std::sync::LazyLock::new(|| ComponentDescriptor {
+                archetype: Some("rerun.archetypes.Pinhole".into()),
+                component: "Pinhole:kannala_brandt".into(),
+                component_type: Some("rerun.components.KannalaBrandtCoefficients".into()),
             });
         (*DESCRIPTOR).clone()
     }
@@ -309,9 +333,10 @@ static REQUIRED_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 1usize]> =
 static RECOMMENDED_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 1usize]> =
     std::sync::LazyLock::new(|| [Pinhole::descriptor_resolution()]);
 
-static OPTIONAL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 6usize]> =
+static OPTIONAL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 7usize]> =
     std::sync::LazyLock::new(|| {
         [
+            Pinhole::descriptor_kannala_brandt(),
             Pinhole::descriptor_camera_xyz(),
             Pinhole::descriptor_child_frame(),
             Pinhole::descriptor_parent_frame(),
@@ -321,11 +346,12 @@ static OPTIONAL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 6usize]> =
         ]
     });
 
-static ALL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 8usize]> =
+static ALL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 9usize]> =
     std::sync::LazyLock::new(|| {
         [
             Pinhole::descriptor_image_from_camera(),
             Pinhole::descriptor_resolution(),
+            Pinhole::descriptor_kannala_brandt(),
             Pinhole::descriptor_camera_xyz(),
             Pinhole::descriptor_child_frame(),
             Pinhole::descriptor_parent_frame(),
@@ -336,8 +362,8 @@ static ALL_COMPONENTS: std::sync::LazyLock<[ComponentDescriptor; 8usize]> =
     });
 
 impl Pinhole {
-    /// The total number of components in the archetype: 1 required, 1 recommended, 6 optional
-    pub const NUM_COMPONENTS: usize = 8usize;
+    /// The total number of components in the archetype: 1 required, 1 recommended, 7 optional
+    pub const NUM_COMPONENTS: usize = 9usize;
 }
 
 impl ::re_types_core::Archetype for Pinhole {
@@ -393,6 +419,11 @@ impl ::re_types_core::Archetype for Pinhole {
             .map(|array| {
                 SerializedComponentBatch::new(array.clone(), Self::descriptor_resolution())
             });
+        let kannala_brandt = arrays_by_descr
+            .get(&Self::descriptor_kannala_brandt())
+            .map(|array| {
+                SerializedComponentBatch::new(array.clone(), Self::descriptor_kannala_brandt())
+            });
         let camera_xyz = arrays_by_descr
             .get(&Self::descriptor_camera_xyz())
             .map(|array| {
@@ -427,6 +458,7 @@ impl ::re_types_core::Archetype for Pinhole {
         Ok(Self {
             image_from_camera,
             resolution,
+            kannala_brandt,
             camera_xyz,
             child_frame,
             parent_frame,
@@ -444,6 +476,7 @@ impl ::re_types_core::AsComponents for Pinhole {
         [
             self.image_from_camera.clone(),
             self.resolution.clone(),
+            self.kannala_brandt.clone(),
             self.camera_xyz.clone(),
             self.child_frame.clone(),
             self.parent_frame.clone(),
@@ -476,6 +509,7 @@ impl Pinhole {
                 [image_from_camera],
             ),
             resolution: None,
+            kannala_brandt: None,
             camera_xyz: None,
             child_frame: None,
             parent_frame: None,
@@ -503,6 +537,10 @@ impl Pinhole {
             resolution: Some(SerializedComponentBatch::new(
                 crate::components::Resolution::arrow_empty(),
                 Self::descriptor_resolution(),
+            )),
+            kannala_brandt: Some(SerializedComponentBatch::new(
+                crate::components::KannalaBrandtCoefficients::arrow_empty(),
+                Self::descriptor_kannala_brandt(),
             )),
             camera_xyz: Some(SerializedComponentBatch::new(
                 crate::components::ViewCoordinates::arrow_empty(),
@@ -552,6 +590,7 @@ impl Pinhole {
         let batches = [
             self.image_from_camera,
             self.resolution,
+            self.kannala_brandt,
             self.camera_xyz,
             self.child_frame,
             self.parent_frame,
@@ -573,6 +612,7 @@ impl Pinhole {
         let batches = [
             self.image_from_camera,
             self.resolution,
+            self.kannala_brandt,
             self.camera_xyz,
             self.child_frame,
             self.parent_frame,
@@ -638,6 +678,40 @@ impl Pinhole {
         resolution: impl IntoIterator<Item = impl Into<crate::components::Resolution>>,
     ) -> Self {
         self.resolution = try_serialize_field(Self::descriptor_resolution(), resolution);
+        self
+    }
+
+    /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+    ///
+    /// If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+    /// and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+    ///
+    /// Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+    ///
+    /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+    #[inline]
+    pub fn with_kannala_brandt(
+        mut self,
+        kannala_brandt: impl Into<crate::components::KannalaBrandtCoefficients>,
+    ) -> Self {
+        self.kannala_brandt =
+            try_serialize_field(Self::descriptor_kannala_brandt(), [kannala_brandt]);
+        self
+    }
+
+    /// This method makes it possible to pack multiple [`crate::components::KannalaBrandtCoefficients`] in a single component batch.
+    ///
+    /// This only makes sense when used in conjunction with [`Self::columns`]. [`Self::with_kannala_brandt`] should
+    /// be used when logging a single row's worth of data.
+    #[inline]
+    pub fn with_many_kannala_brandt(
+        mut self,
+        kannala_brandt: impl IntoIterator<
+            Item = impl Into<crate::components::KannalaBrandtCoefficients>,
+        >,
+    ) -> Self {
+        self.kannala_brandt =
+            try_serialize_field(Self::descriptor_kannala_brandt(), kannala_brandt);
         self
     }
 

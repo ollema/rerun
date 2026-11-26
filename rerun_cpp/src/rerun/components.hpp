@@ -36,6 +36,7 @@
 #include "components/interactive.hpp"
 #include "components/interpolation_mode.hpp"
 #include "components/is_keyframe.hpp"
+#include "components/kannala_brandt_coefficients.hpp"
 #include "components/key_value_pairs.hpp"
 #include "components/keypoint_id.hpp"
 #include "components/lat_lon.hpp"

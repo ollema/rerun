@@ -56,6 +56,7 @@ from .interpolation_mode import (
     InterpolationModeLike,
 )
 from .is_keyframe import IsKeyframe, IsKeyframeBatch
+from .kannala_brandt_coefficients import KannalaBrandtCoefficients, KannalaBrandtCoefficientsBatch
 from .key_value_pairs import KeyValuePairs, KeyValuePairsArrayLike, KeyValuePairsBatch, KeyValuePairsLike
 from .keypoint_id import KeypointId, KeypointIdBatch
 from .lat_lon import LatLon, LatLonBatch
@@ -220,6 +221,8 @@ __all__ = [
     "InterpolationModeLike",
     "IsKeyframe",
     "IsKeyframeBatch",
+    "KannalaBrandtCoefficients",
+    "KannalaBrandtCoefficientsBatch",
     "KeyValuePairs",
     "KeyValuePairsArrayLike",
     "KeyValuePairsBatch",

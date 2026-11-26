@@ -3,7 +3,18 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any, cast
 
-from ..encodings import Float32Like, Mat3x3Like, Rgba32Like, Utf8Like, Vec2D, Vec2DLike, ViewCoordinatesLike
+import numpy as np
+
+from ..encodings import (
+    Float32Like,
+    Mat3x3Like,
+    Rgba32Like,
+    Utf8Like,
+    Vec2D,
+    Vec2DLike,
+    Vec4DLike,
+    ViewCoordinatesLike,
+)
 from ..error_utils import _send_warning_or_raise, catch_and_log_exceptions
 
 if TYPE_CHECKING:
@@ -18,6 +29,7 @@ class PinholeExt:
         *,
         image_from_camera: Mat3x3Like | None = None,
         resolution: Vec2DLike | None = None,
+        kannala_brandt: Vec4DLike | None = None,
         camera_xyz: ViewCoordinatesLike | None = None,
         width: int | float | None = None,
         height: int | float | None = None,
@@ -44,6 +56,17 @@ class PinholeExt:
         resolution:
             Pixel resolution (usually integers) of child image space. Width and height.
             `image_from_camera` projects onto the space spanned by `(0,0)` and `resolution - 1`.
+        kannala_brandt:
+            Kannala-Brandt (OpenCV fisheye) lens distortion coefficients `[k1, k2, k3, k4]`.
+
+            If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+            and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+            This must be exactly 4 finite floats; they are stored as 32-bit floats.
+            All coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+
+            Calibration files that store 6 values (with 2 trailing zeros) can be passed as `kannala_brandt=coeffs[:4]`.
+
+            Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
         camera_xyz:
             Sets the camera orientation convention.
 
@@ -175,9 +198,13 @@ class PinholeExt:
                 if fov_y is not None or aspect_ratio is not None:
                     _send_warning_or_raise("Both image_from_camera and fov_y or aspect_ratio set", 1)
 
+            if kannala_brandt is not None:
+                kannala_brandt = _validated_kannala_brandt(kannala_brandt)
+
             self.__attrs_init__(
                 image_from_camera=image_from_camera,
                 resolution=resolution,
+                kannala_brandt=kannala_brandt,
                 camera_xyz=camera_xyz,
                 child_frame=child_frame,
                 parent_frame=parent_frame,
@@ -188,3 +215,28 @@ class PinholeExt:
             return
 
         self.__attrs_clear__()
+
+
+def _validated_kannala_brandt(coefficients: Vec4DLike) -> npt.NDArray[np.float32] | None:
+    """
+    Checks that `coefficients` are exactly 4 floats that are finite as 32-bit floats.
+
+    Otherwise, warns (or raises in strict mode) and returns `None`, so the camera is logged without a lens model.
+    """
+
+    try:
+        array = np.asarray(coefficients, dtype=np.float64)
+    except (TypeError, ValueError):
+        array = None
+
+    if array is None or array.shape != (4,):
+        _send_warning_or_raise(f"kannala_brandt must be exactly 4 floats [k1, k2, k3, k4], got {coefficients!r}", 2)
+        return None
+
+    with np.errstate(over="ignore"):
+        array32 = array.astype(np.float32)
+    if not np.isfinite(array32).all():
+        _send_warning_or_raise(f"kannala_brandt must be finite 32-bit floats, got {coefficients!r}", 2)
+        return None
+
+    return array32

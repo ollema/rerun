@@ -44,6 +44,7 @@ interactive.hpp linguist-generated=true
 interpolation_mode.cpp linguist-generated=true
 interpolation_mode.hpp linguist-generated=true
 is_keyframe.hpp linguist-generated=true
+kannala_brandt_coefficients.hpp linguist-generated=true
 key_value_pairs.cpp linguist-generated=true
 key_value_pairs.hpp linguist-generated=true
 keypoint_id.hpp linguist-generated=true

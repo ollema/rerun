@@ -17,3 +17,6 @@ FixedSizeList(4 x non-null Float32)
  * 🦀 [Rust API docs for `Vec4D`](https://docs.rs/rerun/latest/rerun/encodings/struct.Vec4D.html)
 
 
+## Used by
+
+* [`KannalaBrandtCoefficients`](../components/kannala_brandt_coefficients.md)

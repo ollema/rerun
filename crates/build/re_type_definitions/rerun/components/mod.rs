@@ -68,6 +68,8 @@ mod interactive;
 mod interpolation_mode;
 #[path = "is_keyframe.def.rs"]
 mod is_keyframe;
+#[path = "kannala_brandt_coefficients.def.rs"]
+mod kannala_brandt_coefficients;
 #[path = "key_value_pairs.def.rs"]
 mod key_value_pairs;
 #[path = "keypoint_id.def.rs"]
@@ -221,6 +223,7 @@ pub use self::image_plane_distance::*;
 pub use self::interactive::*;
 pub use self::interpolation_mode::*;
 pub use self::is_keyframe::*;
+pub use self::kannala_brandt_coefficients::*;
 pub use self::key_value_pairs::*;
 pub use self::keypoint_id::*;
 pub use self::latlon::*;

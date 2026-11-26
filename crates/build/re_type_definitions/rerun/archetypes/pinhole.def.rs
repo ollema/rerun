@@ -44,6 +44,18 @@ pub struct Pinhole {
     #[rerun(recommended)]
     pub resolution: Option<rerun::components::Resolution>,
 
+    /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+    ///
+    /// If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+    /// and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+    ///
+    /// Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+    ///
+    /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+    #[rerun(no_ui_edit)]
+    #[rerun(optional)]
+    pub kannala_brandt: Option<rerun::components::KannalaBrandtCoefficients>,
+
     // --- Other ---
     /// Sets the camera orientation convention.
     ///

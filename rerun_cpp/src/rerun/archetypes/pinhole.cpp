@@ -15,6 +15,11 @@ namespace rerun::archetypes {
         archetype.resolution =
             ComponentBatch::empty<rerun::components::Resolution>(Descriptor_resolution)
                 .value_or_throw();
+        archetype.kannala_brandt =
+            ComponentBatch::empty<rerun::components::KannalaBrandtCoefficients>(
+                Descriptor_kannala_brandt
+            )
+                .value_or_throw();
         archetype.camera_xyz =
             ComponentBatch::empty<rerun::components::ViewCoordinates>(Descriptor_camera_xyz)
                 .value_or_throw();

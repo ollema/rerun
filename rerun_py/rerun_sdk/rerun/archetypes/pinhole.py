@@ -109,6 +109,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
         self.__attrs_init__(
             image_from_camera=None,
             resolution=None,
+            kannala_brandt=None,
             camera_xyz=None,
             child_frame=None,
             parent_frame=None,
@@ -131,6 +132,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
         clear_unset: bool = False,
         image_from_camera: encodings.Mat3x3Like | None = None,
         resolution: encodings.Vec2DLike | None = None,
+        kannala_brandt: encodings.Vec4DLike | None = None,
         camera_xyz: encodings.ViewCoordinatesLike | None = None,
         child_frame: encodings.Utf8Like | None = None,
         parent_frame: encodings.Utf8Like | None = None,
@@ -158,6 +160,15 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
             ```
 
             `image_from_camera` project onto the space spanned by `(0,0)` and `resolution - 1`.
+
+            Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+        kannala_brandt:
+            Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+
+            If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+            and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+
+            Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
 
             Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
         camera_xyz:
@@ -219,6 +230,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
             kwargs: dict[str, Any] = {
                 "image_from_camera": image_from_camera,
                 "resolution": resolution,
+                "kannala_brandt": kannala_brandt,
                 "camera_xyz": camera_xyz,
                 "child_frame": child_frame,
                 "parent_frame": parent_frame,
@@ -255,6 +267,14 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
             "Pinhole:resolution",
             archetype=Pinhole.NAME,
             component_type=components.ResolutionBatch._COMPONENT_TYPE,
+        )
+
+    @staticmethod
+    def descriptor_kannala_brandt() -> ComponentDescriptor:
+        return ComponentDescriptor(
+            "Pinhole:kannala_brandt",
+            archetype=Pinhole.NAME,
+            component_type=components.KannalaBrandtCoefficientsBatch._COMPONENT_TYPE,
         )
 
     @staticmethod
@@ -311,6 +331,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
         *,
         image_from_camera: encodings.Mat3x3ArrayLike | None = None,
         resolution: encodings.Vec2DArrayLike | None = None,
+        kannala_brandt: encodings.Vec4DArrayLike | None = None,
         camera_xyz: encodings.ViewCoordinatesArrayLike | None = None,
         child_frame: encodings.Utf8ArrayLike | None = None,
         parent_frame: encodings.Utf8ArrayLike | None = None,
@@ -341,6 +362,15 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
             ```
 
             `image_from_camera` project onto the space spanned by `(0,0)` and `resolution - 1`.
+
+            Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+        kannala_brandt:
+            Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+
+            If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+            and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+
+            Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
 
             Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
         camera_xyz:
@@ -402,6 +432,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
             inst.__attrs_init__(
                 image_from_camera=image_from_camera,
                 resolution=resolution,
+                kannala_brandt=kannala_brandt,
                 camera_xyz=camera_xyz,
                 child_frame=child_frame,
                 parent_frame=parent_frame,
@@ -417,6 +448,7 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
         kwargs: dict[str, Any] = {
             "Pinhole:image_from_camera": image_from_camera,
             "Pinhole:resolution": resolution,
+            "Pinhole:kannala_brandt": kannala_brandt,
             "Pinhole:camera_xyz": camera_xyz,
             "Pinhole:child_frame": child_frame,
             "Pinhole:parent_frame": parent_frame,
@@ -481,6 +513,22 @@ class Pinhole(PinholeExt, Archetype, VisualizableArchetype):
     # ```
     #
     # `image_from_camera` project onto the space spanned by `(0,0)` and `resolution - 1`.
+    #
+    # Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+    #
+    # (Docstring intentionally commented out to hide this field from the docs)
+
+    kannala_brandt: components.KannalaBrandtCoefficientsBatch | None = field(
+        metadata={"component": True},
+        default=None,
+        converter=components.KannalaBrandtCoefficientsBatch._converter,  # type: ignore[misc]
+    )
+    # Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+    #
+    # If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+    # and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+    #
+    # Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
     #
     # Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
     #

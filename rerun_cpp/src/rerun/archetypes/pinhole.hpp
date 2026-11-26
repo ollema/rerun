@@ -9,6 +9,7 @@
 #include "../component_column.hpp"
 #include "../components/color.hpp"
 #include "../components/image_plane_distance.hpp"
+#include "../components/kannala_brandt_coefficients.hpp"
 #include "../components/pinhole_projection.hpp"
 #include "../components/radius.hpp"
 #include "../components/resolution.hpp"
@@ -111,6 +112,16 @@ namespace rerun::archetypes {
         /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
         std::optional<ComponentBatch> resolution;
 
+        /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+        ///
+        /// If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+        /// and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+        ///
+        /// Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+        ///
+        /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+        std::optional<ComponentBatch> kannala_brandt;
+
         /// Sets the camera orientation convention.
         ///
         /// All common values are available as constants on the `components::ViewCoordinates` class.
@@ -181,6 +192,11 @@ namespace rerun::archetypes {
         static constexpr auto Descriptor_resolution = ComponentDescriptor(
             ArchetypeName, "Pinhole:resolution",
             Loggable<rerun::components::Resolution>::ComponentType
+        );
+        /// `ComponentDescriptor` for the `kannala_brandt` field.
+        static constexpr auto Descriptor_kannala_brandt = ComponentDescriptor(
+            ArchetypeName, "Pinhole:kannala_brandt",
+            Loggable<rerun::components::KannalaBrandtCoefficients>::ComponentType
         );
         /// `ComponentDescriptor` for the `camera_xyz` field.
         static constexpr auto Descriptor_camera_xyz = ComponentDescriptor(
@@ -334,6 +350,36 @@ namespace rerun::archetypes {
         ) && {
             resolution =
                 ComponentBatch::from_loggable(_resolution, Descriptor_resolution).value_or_throw();
+            return std::move(*this);
+        }
+
+        /// Kannala-Brandt (OpenCV fisheye) lens model of this camera.
+        ///
+        /// If set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,
+        /// and views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.
+        ///
+        /// Note that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.
+        ///
+        /// Any update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.
+        Pinhole with_kannala_brandt(
+            const rerun::components::KannalaBrandtCoefficients& _kannala_brandt
+        ) && {
+            kannala_brandt =
+                ComponentBatch::from_loggable(_kannala_brandt, Descriptor_kannala_brandt)
+                    .value_or_throw();
+            return std::move(*this);
+        }
+
+        /// This method makes it possible to pack multiple `kannala_brandt` in a single component batch.
+        ///
+        /// This only makes sense when used in conjunction with `columns`. `with_kannala_brandt` should
+        /// be used when logging a single row's worth of data.
+        Pinhole with_many_kannala_brandt(
+            const Collection<rerun::components::KannalaBrandtCoefficients>& _kannala_brandt
+        ) && {
+            kannala_brandt =
+                ComponentBatch::from_loggable(_kannala_brandt, Descriptor_kannala_brandt)
+                    .value_or_throw();
             return std::move(*this);
         }
 
@@ -504,6 +550,7 @@ namespace rerun::archetypes {
             return detail::partition_batches(
                        {&image_from_camera,
                         &resolution,
+                        &kannala_brandt,
                         &camera_xyz,
                         &child_frame,
                         &parent_frame,
@@ -522,6 +569,7 @@ namespace rerun::archetypes {
         Collection<ComponentColumn> columns() {
             return detail::partition_batches_of_unit_length({&image_from_camera,
                                                              &resolution,
+                                                             &kannala_brandt,
                                                              &camera_xyz,
                                                              &child_frame,
                                                              &parent_frame,
@@ -547,6 +595,7 @@ namespace rerun {
             return detail::collect_batches(
                 {&archetype.image_from_camera,
                  &archetype.resolution,
+                 &archetype.kannala_brandt,
                  &archetype.camera_xyz,
                  &archetype.child_frame,
                  &archetype.parent_frame,

@@ -1703,6 +1703,19 @@ fn generate_component_reflection() -> Result<ComponentReflectionMap, Serializati
             },
         ),
         (
+            <KannalaBrandtCoefficients as Component>::name(),
+            ComponentTypeReflection {
+                docstring_md: "Kannala-Brandt lens distortion coefficients `[k1, k2, k3, k4]`, also known as the OpenCV fisheye model.\n\nThe model maps the angle θ between a ray and the optical axis to the distorted angle\n`θ_d = θ · (1 + k1·θ² + k2·θ⁴ + k3·θ⁶ + k4·θ⁸)`.\nA point in camera space at distance `r` from the optical axis is projected to the normalized\nimage coordinates `θ_d · (x, y) / r`, which the intrinsic matrix K then maps to pixels.\n\nAll coefficients zero is the equidistant fisheye model `θ_d = θ`, not an ideal pinhole camera.\n\n⚠\u{fe0f} **This type is _unstable_ and may change significantly in a way that the data won't be backwards compatible.**",
+                deprecation_summary: None,
+                custom_placeholder: Some(KannalaBrandtCoefficients::default().to_arrow()?),
+                datatype: KannalaBrandtCoefficients::arrow_data_type(),
+                encoding: Some("rerun.encodings.Vec4D"),
+                enum_variants: None,
+                own_chunk: false,
+                verify_arrow_array: KannalaBrandtCoefficients::verify_arrow_array,
+            },
+        ),
+        (
             <KeyValuePairs as Component>::name(),
             ComponentTypeReflection {
                 docstring_md: "A map of string keys to string values.\n\nThis component can be used to attach arbitrary metadata or annotations to entities.\nEach key-value pair is stored as a UTF-8 string mapping.\n\n⚠\u{fe0f} **This type is _unstable_ and may change significantly in a way that the data won't be backwards compatible.**",
@@ -4349,6 +4362,13 @@ fn generate_archetype_reflection() -> ArchetypeReflectionMap {
                         display_name: "Resolution",
                         component_type: "rerun.components.Resolution".into(),
                         docstring_md: "Pixel resolution (usually integers) of child image space. Width and height.\n\nExample:\n```text\n[1920.0, 1440.0]\n```\n\n`image_from_camera` project onto the space spanned by `(0,0)` and `resolution - 1`.\n\nAny update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.",
+                        flags: ArchetypeFieldFlags::empty(),
+                    },
+                    ArchetypeFieldReflection {
+                        name: "kannala_brandt",
+                        display_name: "Kannala brandt",
+                        component_type: "rerun.components.KannalaBrandtCoefficients".into(),
+                        docstring_md: "Kannala-Brandt (OpenCV fisheye) lens model of this camera.\n\nIf set, `image_from_camera` is the intrinsic matrix K of the Kannala-Brandt model,\nand views of this camera project 3D content with the Kannala-Brandt model instead of the ideal pinhole model.\n\nNote that all coefficients zero is the equidistant fisheye model, not an ideal pinhole camera.\n\nAny update to this field will reset all other transform properties that aren't changed in the same log call or `send_columns` row.",
                         flags: ArchetypeFieldFlags::empty(),
                     },
                     ArchetypeFieldReflection {
