@@ -14,6 +14,7 @@ mod encoded_depth_image;
 mod encoded_image_clear;
 mod gaussian_splats3d;
 mod grid_map;
+mod kannala_brandt_3d_in_2d;
 mod keypoint_rendering;
 mod labels_2d_in_3d;
 mod latest_at_partial_updates;

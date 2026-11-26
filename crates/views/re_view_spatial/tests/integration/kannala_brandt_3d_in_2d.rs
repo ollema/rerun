@@ -1,0 +1,587 @@
+//! 3D content in the 2D view of a Kannala-Brandt (OpenCV fisheye) camera lands on the distorted pixels.
+//!
+//! The 2D oracle overlays are computed with `re_camera_models` only, independently of the viewer's warp.
+
+use glam::{DVec2, DVec3};
+use re_camera_models::KannalaBrandt;
+use re_log_types::{EntityPath, EntityPathFilter, TimePoint};
+use re_sdk_types::blueprint::archetypes::VisualBounds2D;
+use re_sdk_types::components::{FillMode, Radius, RotationAxisAngle};
+use re_sdk_types::encodings::{Angle, Range2D};
+use re_sdk_types::{Archetype as _, archetypes};
+use re_test_context::TestContext;
+use re_test_context::external::egui_kittest;
+use re_test_viewport::TestContextExt as _;
+use re_viewer_context::{BlueprintContext as _, RecommendedView, ViewClass as _, ViewId};
+use re_viewport_blueprint::ViewBlueprint;
+
+/// Calibrations from `tests/python/kannala_brandt/calibrations.py`.
+struct Calibration {
+    name: &'static str,
+    resolution: [f64; 2],
+    focal_length: f64,
+    principal_point: [f64; 2],
+    coefficients: [f32; 4],
+
+    /// The harness size for a view showing the image with a 25 % margin.
+    snapshot_size: [f32; 2],
+}
+
+const FRONT_WIDE: Calibration = Calibration {
+    name: "front_wide",
+    resolution: [1924.0, 304.0],
+    focal_length: 938.0,
+    principal_point: [962.0, 116.0],
+    coefficients: [-0.035, 0.040, -0.035, 0.010],
+    snapshot_size: [1200.0, 200.0],
+};
+
+/// Its distortion folds over at an incidence angle of about 50.8°.
+const REAR_SIDE: Calibration = Calibration {
+    name: "rear_side",
+    resolution: [962.0, 288.0],
+    focal_length: 800.0,
+    principal_point: [485.0, 147.0],
+    coefficients: [-0.020, -0.300, 0.800, -0.800],
+    snapshot_size: [900.0, 280.0],
+};
+
+impl Calibration {
+    fn model(&self) -> KannalaBrandt {
+        KannalaBrandt::new(self.coefficients).expect("finite coefficients")
+    }
+
+    fn principal_point(&self) -> DVec2 {
+        DVec2::from(self.principal_point)
+    }
+
+    fn view_theta(&self) -> f64 {
+        self.model().view_theta(
+            DVec2::splat(self.focal_length),
+            self.principal_point(),
+            Some(DVec2::from(self.resolution)),
+        )
+    }
+
+    /// The pixel of a camera-space point, `None` where the viewer must not draw it.
+    fn pixel(&self, point_in_camera: DVec3) -> Option<DVec2> {
+        let theta = point_in_camera.truncate().length().atan2(point_in_camera.z);
+        if theta > self.view_theta() {
+            return None;
+        }
+        let normalized = self.model().project_normalized(point_in_camera)?;
+        Some(self.focal_length * normalized + self.principal_point())
+    }
+
+    /// The camera-space direction seen at `pixel`.
+    fn direction(&self, pixel: DVec2) -> DVec3 {
+        let offset = (pixel - self.principal_point()) / self.focal_length;
+        let theta = self
+            .model()
+            .theta_from_theta_d(offset.length())
+            .expect("pixel within the valid region");
+        let phi = offset.y.atan2(offset.x);
+        DVec3::new(
+            theta.sin() * phi.cos(),
+            theta.sin() * phi.sin(),
+            theta.cos(),
+        )
+    }
+
+    /// The camera-space point `depth` along the ray of the pixel at `fraction` of the resolution.
+    fn point_at(&self, fraction: [f64; 2], depth: f64) -> DVec3 {
+        depth * self.direction(DVec2::from(fraction) * DVec2::from(self.resolution))
+    }
+
+    fn pinhole(&self) -> archetypes::Pinhole {
+        archetypes::Pinhole::from_focal_length_and_resolution(
+            [self.focal_length as f32; 2],
+            [self.resolution[0] as f32, self.resolution[1] as f32],
+        )
+        .with_principal_point([
+            self.principal_point[0] as f32,
+            self.principal_point[1] as f32,
+        ])
+        .with_kannala_brandt(self.coefficients)
+    }
+
+    /// The image rectangle, enlarged by `margin` of the resolution on each side.
+    fn bounds(&self, margin: f64) -> Range2D {
+        let [w, h] = self.resolution;
+        Range2D {
+            x_range: [-margin * w, (1.0 + margin) * w].into(),
+            y_range: [-margin * h, (1.0 + margin) * h].into(),
+        }
+    }
+}
+
+/// A rigid camera pose that is neither axis-aligned nor at the origin, so the warp has to undo it.
+struct Scene {
+    world_from_camera: glam::DAffine3,
+}
+
+impl Scene {
+    fn new() -> Self {
+        Self {
+            world_from_camera: glam::DAffine3::from_rotation_translation(
+                glam::DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 0.5).normalize(), 0.4),
+                DVec3::new(1.0, -2.0, 0.5),
+            ),
+        }
+    }
+
+    fn camera_transform(&self) -> archetypes::Transform3D {
+        let (_, rotation, translation) = self.world_from_camera.to_scale_rotation_translation();
+        let (axis, angle) = rotation.to_axis_angle();
+        archetypes::Transform3D::from_translation(translation.as_vec3()).with_rotation(
+            RotationAxisAngle::new(axis.as_vec3(), Angle::from_radians(angle as f32)),
+        )
+    }
+
+    fn world(&self, point_in_camera: DVec3) -> [f32; 3] {
+        self.world_from_camera
+            .transform_point3(point_in_camera)
+            .as_vec3()
+            .to_array()
+    }
+
+    fn camera(&self, point_in_world: DVec3) -> DVec3 {
+        self.world_from_camera
+            .inverse()
+            .transform_point3(point_in_world)
+    }
+
+    fn log_camera(&self, test_context: &mut TestContext, calibration: &Calibration) {
+        test_context.log_entity("world/camera", |builder| {
+            builder
+                .with_archetype_auto_row(TimePoint::STATIC, &self.camera_transform())
+                .with_archetype_auto_row(TimePoint::STATIC, &calibration.pinhole())
+        });
+    }
+}
+
+/// The pixels of a straight world-space segment, split where it leaves the view.
+fn oracle_segment(
+    scene: &Scene,
+    calibration: &Calibration,
+    start_in_world: DVec3,
+    end_in_world: DVec3,
+) -> Vec<Vec<[f32; 2]>> {
+    const SAMPLES: usize = 2000;
+    let mut strips = vec![Vec::new()];
+    for i in 0..=SAMPLES {
+        let point = start_in_world.lerp(end_in_world, i as f64 / SAMPLES as f64);
+        match calibration.pixel(scene.camera(point)) {
+            Some(pixel) => strips
+                .last_mut()
+                .expect("never empty")
+                .push(pixel.as_vec2().to_array()),
+            None => strips.push(Vec::new()),
+        }
+    }
+    strips.retain(|strip| strip.len() >= 2);
+    strips
+}
+
+fn box_edges(center: DVec3, half_size: DVec3) -> Vec<(DVec3, DVec3)> {
+    let corner = |i: usize| {
+        center
+            + half_size
+                * DVec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                )
+    };
+    (0..8)
+        .flat_map(|i| [1, 2, 4].map(|bit| (i, i | bit)))
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| (corner(a), corner(b)))
+        .collect()
+}
+
+/// Boxes, lines, an arrow and transform axes, plus white 2D oracle polylines along their projected edges.
+///
+/// The 3D content draws on top of the thicker oracle, so it should run along the middle of a white halo.
+fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
+    let scene = Scene::new();
+    scene.log_camera(test_context, calibration);
+
+    let world = |point: DVec3| DVec3::from(scene.world(point).map(f64::from));
+
+    let half_size = DVec3::splat(0.4);
+    let box_centers = [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]]
+        .map(|fraction| world(calibration.point_at(fraction, 4.0)));
+    test_context.log_entity("world/boxes", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Boxes3D::from_centers_and_half_sizes(
+                box_centers.map(|center| center.as_vec3().to_array()),
+                [half_size.as_vec3().to_array(); 3],
+            )
+            .with_colors([0xFF4040FF_u32, 0x40FF40FF, 0x4080FFFF])
+            .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+
+    // From straight ahead to far beyond the image on both sides, and behind the camera.
+    let lines_in_camera = [
+        (DVec3::new(-4.0, -0.3, 1.5), DVec3::new(4.0, 0.3, 1.5)),
+        (DVec3::new(-0.5, -3.0, 2.0), DVec3::new(0.5, 3.0, 2.0)),
+        (DVec3::new(-3.0, 0.2, -0.5), DVec3::new(3.0, 0.2, -0.5)),
+    ];
+    let lines_in_world = lines_in_camera.map(|(start, end)| (world(start), world(end)));
+    test_context.log_entity("world/lines", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::LineStrips3D::new(
+                lines_in_world
+                    .map(|(start, end)| [start.as_vec3().to_array(), end.as_vec3().to_array()]),
+            )
+            .with_colors([0xFFC000FF_u32, 0xFF00C0FF, 0x00FFFFFF])
+            .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+
+    let arrow_origin = world(calibration.point_at([0.3, 0.3], 3.0));
+    let arrow_tip = world(calibration.point_at([0.7, 0.7], 3.0));
+    test_context.log_entity("world/arrow", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Arrows3D::from_vectors([(arrow_tip - arrow_origin).as_vec3().to_array()])
+                .with_origins([arrow_origin.as_vec3().to_array()])
+                .with_colors([0xC080FFFF_u32])
+                .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+
+    let axes_origin = world(calibration.point_at([0.7, 0.3], 3.0));
+    test_context.log_entity("world/axes", |builder| {
+        builder
+            .with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::Transform3D::from_translation(axes_origin.as_vec3()),
+            )
+            .with_archetype_auto_row(TimePoint::STATIC, &archetypes::TransformAxes3D::new(0.5))
+    });
+
+    let axes_in_world =
+        [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| (axes_origin, axes_origin + 0.5 * axis));
+    let oracle = itertools::chain!(
+        box_centers
+            .iter()
+            .flat_map(|&center| box_edges(center, half_size)),
+        lines_in_world,
+        [(arrow_origin, arrow_tip)],
+        axes_in_world,
+    )
+    .flat_map(|(start, end)| oracle_segment(&scene, calibration, start, end));
+    let [w, h] = calibration.resolution.map(|x| x as f32);
+    test_context.log_entity("world/camera/oracle", |builder| {
+        builder
+            .with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::LineStrips2D::new(oracle)
+                    .with_colors([0xFFFFFFFF_u32])
+                    .with_radii([Radius::new_ui_points(2.5)]),
+            )
+            .with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::Boxes2D::from_mins_and_sizes([[0.0, 0.0]], [[w, h]])
+                    .with_colors([0x808080FF_u32]),
+            )
+    });
+}
+
+fn setup_view(test_context: &mut TestContext, bounds: Range2D) -> ViewId {
+    test_context.setup_viewport_blueprint(|ctx, blueprint| {
+        let view = ViewBlueprint::new(
+            re_view_spatial::SpatialView2D::identifier(),
+            RecommendedView {
+                origin: EntityPath::from("world/camera"),
+                query_filter: EntityPathFilter::all(),
+            },
+        );
+        let property_path = re_viewport_blueprint::entity_path_for_view_property(
+            view.id,
+            ctx.store_context
+                .blueprint
+                .storage_engine()
+                .store()
+                .entity_tree(),
+            VisualBounds2D::name(),
+        );
+        ctx.save_blueprint_archetype(property_path, &VisualBounds2D::new(bounds));
+        blueprint.add_view_at_root(view)
+    })
+}
+
+fn build_harness(
+    test_context: &TestContext,
+    view_id: ViewId,
+    size: [f32; 2],
+) -> egui_kittest::Harness<'_> {
+    let mut harness = test_context
+        .setup_kittest_for_rendering_3d(size)
+        .build_ui(move |ui| test_context.run_with_single_view(ui, view_id));
+    harness.run();
+    harness
+}
+
+fn test_snapshot(calibration: &Calibration) {
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    log_scene(&mut test_context, calibration);
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.25));
+    let mut harness = build_harness(&test_context, view_id, calibration.snapshot_size);
+    harness.snapshot(format!("kannala_brandt_3d_in_2d_{}", calibration.name));
+}
+
+/// The 3D boxes, lines, arrow and axes run along the middle of the white 2D oracle polylines.
+#[test]
+fn test_kannala_brandt_3d_in_2d_front_wide() {
+    test_snapshot(&FRONT_WIDE);
+}
+
+/// The long horizontal line is clipped where the distortion folds over, left and right outside the image.
+#[test]
+fn test_kannala_brandt_3d_in_2d_rear_side() {
+    test_snapshot(&REAR_SIDE);
+}
+
+// --- Pixel check ---
+
+const MARKER_COLOR: u32 = 0xFF00FFFF;
+const MARKER_ARM_PIXELS: f64 = 12.0;
+
+/// Pixel fractions of the marker crosses: from the image center out to its corners.
+const MARKER_FRACTIONS: [[f64; 2]; 10] = [
+    [0.06, 0.2],
+    [0.25, 0.2],
+    [0.5, 0.2],
+    [0.75, 0.2],
+    [0.94, 0.2],
+    [0.06, 0.8],
+    [0.25, 0.8],
+    [0.5, 0.5],
+    [0.75, 0.8],
+    [0.94, 0.8],
+];
+
+/// Renders single-colour marker crosses, either as 3D line strips or as 2D crosses at the oracle pixels.
+fn render_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let scene = Scene::new();
+    scene.log_camera(&mut test_context, calibration);
+
+    let radii = [Radius::new_ui_points(1.5)];
+    let centers = MARKER_FRACTIONS.map(|fraction| calibration.point_at(fraction, 5.0));
+    if in_3d {
+        let arms = centers.iter().flat_map(|&center| {
+            // Arms perpendicular to the ray, about `MARKER_ARM_PIXELS` long on the image.
+            let ray = center.normalize();
+            let horizontal = ray.cross(DVec3::Y).normalize();
+            let vertical = ray.cross(horizontal);
+            let half_arm = 0.5 * MARKER_ARM_PIXELS / calibration.focal_length * center.length();
+            [horizontal, vertical].map(|axis| {
+                [
+                    scene.world(center - half_arm * axis),
+                    scene.world(center + half_arm * axis),
+                ]
+            })
+        });
+        test_context.log_entity("world/markers", |builder| {
+            builder.with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::LineStrips3D::new(arms)
+                    .with_colors([MARKER_COLOR])
+                    .with_radii(radii),
+            )
+        });
+    } else {
+        let half_arm = 0.5 * MARKER_ARM_PIXELS;
+        let arms = centers.iter().flat_map(|&center| {
+            let pixel = calibration
+                .pixel(center)
+                .expect("markers are inside the image");
+            [DVec2::X, DVec2::Y].map(|axis| {
+                [
+                    (pixel - half_arm * axis).as_vec2().to_array(),
+                    (pixel + half_arm * axis).as_vec2().to_array(),
+                ]
+            })
+        });
+        test_context.log_entity("world/camera/markers", |builder| {
+            builder.with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::LineStrips2D::new(arms)
+                    .with_colors([MARKER_COLOR])
+                    .with_radii(radii),
+            )
+        });
+    }
+
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.0));
+    let mut harness = build_harness(&test_context, view_id, calibration.snapshot_size);
+    harness.render().expect("rendering the harness")
+}
+
+/// How strongly a pixel shows the magenta marker colour against the gray background.
+fn marker_weight(pixel: &image::Rgba<u8>) -> f64 {
+    let [r, g, b, _] = pixel.0.map(f64::from);
+    (r.min(b) - g).max(0.0)
+}
+
+/// The weighted centroids of the 8-connected blobs of marker pixels, in screen pixels.
+fn marker_centroids(image: &image::RgbaImage) -> Vec<DVec2> {
+    const THRESHOLD: f64 = 20.0;
+    let (width, height) = image.dimensions();
+    let mut visited = vec![false; (width * height) as usize];
+    let mut centroids = Vec::new();
+
+    for start_y in 0..height {
+        for start_x in 0..width {
+            if visited[(start_y * width + start_x) as usize]
+                || marker_weight(image.get_pixel(start_x, start_y)) < THRESHOLD
+            {
+                continue;
+            }
+
+            let mut sum = DVec2::ZERO;
+            let mut total_weight = 0.0;
+            let mut stack = vec![(start_x, start_y)];
+            visited[(start_y * width + start_x) as usize] = true;
+            while let Some((x, y)) = stack.pop() {
+                let weight = marker_weight(image.get_pixel(x, y));
+                sum += weight * DVec2::new(x as f64 + 0.5, y as f64 + 0.5);
+                total_weight += weight;
+
+                for (nx, ny) in (-1..=1)
+                    .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                    .filter_map(|(dx, dy)| {
+                        Some((x.checked_add_signed(dx)?, y.checked_add_signed(dy)?))
+                    })
+                    .filter(|&(nx, ny)| nx < width && ny < height)
+                {
+                    let index = (ny * width + nx) as usize;
+                    if !visited[index] && marker_weight(image.get_pixel(nx, ny)) >= THRESHOLD {
+                        visited[index] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            centroids.push(sum / total_weight);
+        }
+    }
+    centroids
+}
+
+fn test_marker_pixels(calibration: &Calibration) {
+    let warped = marker_centroids(&render_markers(calibration, true));
+    let expected = marker_centroids(&render_markers(calibration, false));
+    assert_eq!(
+        expected.len(),
+        MARKER_FRACTIONS.len(),
+        "every oracle cross is a separate blob"
+    );
+    assert_eq!(
+        warped.len(),
+        expected.len(),
+        "every warped 3D cross is a separate blob"
+    );
+
+    let max_error = expected
+        .iter()
+        .map(|expected| {
+            warped
+                .iter()
+                .map(|warped| warped.distance(*expected))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max);
+    eprintln!(
+        "{}: max marker centroid error {max_error:.3} screen px",
+        calibration.name
+    );
+    assert!(
+        max_error < 1.0,
+        "{}: warped 3D markers are {max_error:.3} screen px away from the Kannala-Brandt pixels",
+        calibration.name
+    );
+}
+
+/// The centroids of 3D marker crosses are within 1 screen pixel of crosses at their Kannala-Brandt pixels.
+#[test]
+fn test_kannala_brandt_3d_in_2d_pixels_front_wide() {
+    test_marker_pixels(&FRONT_WIDE);
+}
+
+#[test]
+fn test_kannala_brandt_3d_in_2d_pixels_rear_side() {
+    test_marker_pixels(&REAR_SIDE);
+}
+
+// --- Unsupported content ---
+
+/// A mesh and solid boxes can't be warped: they report a warning and draw nothing.
+#[test]
+fn test_kannala_brandt_3d_in_2d_unsupported_content() {
+    let calibration = &FRONT_WIDE;
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let scene = Scene::new();
+    scene.log_camera(&mut test_context, calibration);
+
+    let triangle = [[0.3, 0.2], [0.5, 0.8], [0.7, 0.2]]
+        .map(|fraction| scene.world(calibration.point_at(fraction, 4.0)));
+    test_context.log_entity("world/mesh", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Mesh3D::new(triangle)
+                .with_albedo_factor(re_sdk_types::datatypes::Rgba32::from(MARKER_COLOR)),
+        )
+    });
+    test_context.log_entity("world/solid_box", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Boxes3D::from_centers_and_half_sizes(
+                [scene.world(calibration.point_at([0.5, 0.5], 4.0))],
+                [[0.5, 0.5, 0.5]],
+            )
+            .with_colors([MARKER_COLOR])
+            .with_fill_mode(FillMode::Solid),
+        )
+    });
+
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.0));
+    let mut harness = build_harness(&test_context, view_id, calibration.snapshot_size);
+    let image = harness.render().expect("rendering the harness");
+    drop(harness);
+
+    let mut reports = test_context
+        .view_states
+        .lock()
+        .per_visualizer_type_reports(&test_context.recording_store_id, view_id)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|(visualizer, report)| match report {
+            re_viewer_context::VisualizerTypeReport::OverallError(err) => {
+                vec![format!("{visualizer:?}: {}", err.diagnostic.summary)]
+            }
+            re_viewer_context::VisualizerTypeReport::PerInstructionReport(reports) => reports
+                .values()
+                .flatten()
+                .map(|report| format!("{visualizer:?}: {}", report.diagnostic.summary))
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    reports.sort();
+    insta::assert_snapshot!(reports.join("\n"), @r#"
+    "Boxes3D": Solid fills are not shown in views of a Kannala-Brandt camera. Use a wireframe fill mode instead.
+    "Mesh3D": Not shown: views of a Kannala-Brandt camera only support lines, wireframes, points and labels.
+    "#);
+
+    assert!(
+        image.pixels().all(|pixel| marker_weight(pixel) < 20.0),
+        "unsupported content was drawn"
+    );
+}
