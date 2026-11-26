@@ -26,6 +26,7 @@ import argparse
 import inspect
 import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ from . import make_video
 from .calibrations import CALIBRATIONS
 from .kb_reference import Calibration, F64Array
 from .render import DEFAULT_OUT_DIR, reference_overlay, render
-from .scene import Pose, Scene, make_scene
+from .scene import Box, Color, Line, Marker, Pose, Scene, make_scene
 
 APP_ID = "rerun_example_kannala_brandt_harness"
 CAMERA = "world/camera"
@@ -85,8 +86,39 @@ def blueprint() -> rrb.Blueprint:
     )
 
 
-def log_world(rec: rr.RecordingStream, scene: Scene) -> None:
+@dataclass(frozen=True)
+class WorldStyle:
+    """
+    How `log_world` draws the 3D scene.
+
+    The default uses the scene's colors and labels.
+    `e2e_check.py` overrides it to draw every edge and every marker in a single color that the image doesn't contain.
+    """
+
+    edge_color: Color | None = None
+    """The color of all box edges and lines, instead of their own."""
+
+    marker_color: Color | None = None
+    """The color of all markers, instead of their own."""
+
+    labels: bool = True
+    box_fill_mode: rr.components.FillMode | None = None
+    """`None` keeps the Viewer's default, a transparent fill with a wireframe."""
+
+    box_radius_ui: float | None = None
+    """`None` keeps the Viewer's default line width for boxes."""
+
+    line_radius_ui: float = 1.5
+    marker_radius_ui: float = 4.0
+
+
+def log_world(rec: rr.RecordingStream, scene: Scene, style: WorldStyle | None = None) -> None:
     """Log the static 3D scene: boxes, lines and markers."""
+    style = WorldStyle() if style is None else style
+
+    def labels(items: list[Box] | list[Line] | list[Marker]) -> list[str] | None:
+        return [item.label for item in items] if style.labels else None
+
     rec.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     rec.log(
         "world/boxes",
@@ -94,8 +126,10 @@ def log_world(rec: rr.RecordingStream, scene: Scene) -> None:
             centers=[box.center for box in scene.boxes],
             half_sizes=[box.half_size for box in scene.boxes],
             rotation_axis_angles=[rr.RotationAxisAngle(axis=[0, 0, 1], degrees=box.yaw_deg) for box in scene.boxes],
-            colors=[box.color for box in scene.boxes],
-            labels=[box.label for box in scene.boxes],
+            colors=style.edge_color or [box.color for box in scene.boxes],
+            labels=labels(scene.boxes),
+            radii=None if style.box_radius_ui is None else rr.Radius.ui_points(style.box_radius_ui),
+            fill_mode=style.box_fill_mode,
         ),
         static=True,
     )
@@ -104,9 +138,9 @@ def log_world(rec: rr.RecordingStream, scene: Scene) -> None:
         "world/lines",
         rr.LineStrips3D(
             [line.points for line in scene.lines],
-            colors=[line.color for line in scene.lines],
-            labels=[line.label for line in scene.lines],
-            radii=rr.Radius.ui_points(1.5),
+            colors=style.edge_color or [line.color for line in scene.lines],
+            labels=labels(scene.lines),
+            radii=rr.Radius.ui_points(style.line_radius_ui),
         ),
         static=True,
     )
@@ -114,9 +148,9 @@ def log_world(rec: rr.RecordingStream, scene: Scene) -> None:
         "world/markers",
         rr.Points3D(
             [marker.position for marker in scene.markers],
-            colors=[marker.color for marker in scene.markers],
-            labels=[marker.label for marker in scene.markers],
-            radii=rr.Radius.ui_points(4.0),
+            colors=style.marker_color or [marker.color for marker in scene.markers],
+            labels=labels(scene.markers),
+            radii=rr.Radius.ui_points(style.marker_radius_ui),
         ),
         static=True,
     )
@@ -150,6 +184,7 @@ def log_scene(
     kannala_brandt: bool,
     video: Path | None = None,
     oracle: bool = True,
+    style: WorldStyle | None = None,
 ) -> None:
     """
     Log the scene, its camera and (unless `oracle` is false) the 2D oracle.
@@ -158,7 +193,7 @@ def log_scene(
     With a `video` made by `make_video.py` for the same scene, the camera moves along with the video's frames.
     """
     calibration = scene.calibration
-    log_world(rec, scene)
+    log_world(rec, scene, style)
     rec.log(CAMERA, pinhole(calibration, kannala_brandt=kannala_brandt), static=True)
 
     if video is None:

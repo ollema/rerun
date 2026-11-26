@@ -17,6 +17,7 @@ The scripts are modules of the `tests.python.kannala_brandt` package, so run the
 | `render.py` | Ray-casts the scenes through the reference model, and writes images, overlays and reference polylines to `out/` |
 | `make_video.py` | Encodes 30 frames (2 s at 15 fps) with a moving camera as H.264 High profile without B-frames, and checks the result with `ffprobe` |
 | `log_scene.py` | Logs a scene to Rerun: the camera, its image or video, the 3D content, and the 2D oracle (the reference projection, in dark grey) |
+| `e2e_check.py` | End-to-end check in a headless Viewer: screenshots the camera view and compares the drawn overlay with the reference, live and after an `.rrd` reload |
 | `test_kb_reference.py` | Tests of everything above |
 
 ## The model
@@ -64,6 +65,9 @@ pixi run uvpy -m tests.python.kannala_brandt.log_scene --calib rear_side --pinho
 
 # Log a video to a viewer; without a path, --video uses (and if needed makes) out/<calib>.mp4:
 pixi run uvpy -m tests.python.kannala_brandt.log_scene --calib front_wide --video
+
+# Check the overlay end to end in a headless Viewer (needs `pixi run rerun-build` first; writes out/e2e/):
+pixi run uvpy -m tests.python.kannala_brandt.e2e_check
 ```
 
 `log_scene.py` logs the Kannala-Brandt coefficients unless `--pinhole-only` is given.
