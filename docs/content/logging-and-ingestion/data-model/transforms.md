@@ -176,6 +176,65 @@ snippet: archetypes/pinhole_projections
   <img src="https://static.rerun.io/pinhole-projections/ceb1b4124e111b5d0a786dd48909a1cbb52eca4c/full.png" alt="3D view of colored spheres, a red wireframe box and a checkerboard pinhole camera, beside the 2D camera view of their projection">
 </picture>
 
+#### Fisheye cameras (Kannala-Brandt)
+
+⚠️ Kannala-Brandt support is _unstable_ and may change in a way that the data won't be backwards compatible.
+
+Wide-angle and fisheye lenses don't follow the pinhole model: straight lines appear curved, and the field of view can exceed 180°.
+To log such a camera, set the `kannala_brandt` field of the [`Pinhole`](../../reference/types/archetypes/pinhole.md) to the coefficients `[k1, k2, k3, k4]` of the Kannala-Brandt model, also called the OpenCV fisheye model.
+
+snippet: archetypes/pinhole_kannala_brandt
+
+The model maps the angle `θ = atan2(r, z)` between a ray and the optical axis to the distorted angle
+
+```
+θ_d = θ · (1 + k1·θ² + k2·θ⁴ + k3·θ⁶ + k4·θ⁸)
+```
+
+where `r = √(x² + y²)` is the distance of the camera-space point `(x, y, z)` from the optical axis.
+The intrinsic matrix `image_from_camera` then maps the normalized coordinates `θ_d · (x, y) / r` to pixels, exactly like for a pinhole camera.
+
+This matches OpenCV's `cv2.fisheye` module:
+- `image_from_camera` is the camera matrix `K`, and `fx ≠ fy` is supported.
+- The coefficients are `D` from `cv2.fisheye.calibrate`, stored as 32-bit floats.
+- Calibration files that store 6 coefficients (with 2 trailing zeros) can be logged with `kannala_brandt=coeffs[:4]`.
+- All coefficients zero is the equidistant model `θ_d = θ`, _not_ an ideal pinhole camera.
+  To get the pinhole model, leave out `kannala_brandt`.
+
+The Python SDK warns about and drops coefficients that aren't 4 finite 32-bit floats (or raises, in strict mode).
+The Viewer ignores non-finite coefficients and falls back to the pinhole model, with a warning.
+
+##### What is shown in a view of the camera
+
+When a fisheye camera is at the origin of a 2D view, 3D content is projected into the view with the Kannala-Brandt model:
+
+| Content | How it is shown |
+| --- | --- |
+| [`LineStrips3D`](../../reference/types/archetypes/line_strips3d.md), [`Arrows3D`](../../reference/types/archetypes/arrows3d.md), [`TransformAxes3D`](../../reference/types/archetypes/transform_axes3d.md) | Subdivided and bent, so straight lines curve like in the image |
+| Wireframes of [`Boxes3D`](../../reference/types/archetypes/boxes3d.md), [`Ellipsoids3D`](../../reference/types/archetypes/ellipsoids3d.md), [`Capsules3D`](../../reference/types/archetypes/capsules3d.md) and [`Cylinders3D`](../../reference/types/archetypes/cylinders3d.md) | Subdivided and bent; solid fills are not shown, with a warning |
+| [`Points3D`](../../reference/types/archetypes/points3d.md) | Projected; radii in ui points are exact, radii in scene units are approximate |
+| Labels | Projected to the position of their anchor |
+| [`Mesh3D`](../../reference/types/archetypes/mesh3d.md), [`Asset3D`](../../reference/types/archetypes/asset3d.md), and other 3D content | Not shown, with a warning |
+| 2D content, such as images, videos and 2D annotations | Unchanged, since it is already in image space |
+
+Hovering and picking in the view use the same model, so the hovered pixel maps to the right 3D ray.
+
+Lenses can have a field of view of more than 180°, so content behind the camera can still be visible.
+The model is only used up to the _fold_: the angle at which `θ_d` stops increasing, or just under 180°, whichever comes first.
+Beyond the fold, the model would project several rays to the same pixel.
+To keep far-away content out of the view, content is also cut at the angle that reaches the corners of the image, enlarged by 50 % on each side (if the camera has a resolution).
+Lines are clipped at this angle, and points and labels beyond it are not shown.
+
+The [Kannala-Brandt fisheye example](https://github.com/rerun-io/rerun/tree/main/examples/python/kannala_brandt_fisheye) shows a street projected into a fisheye camera, next to the 3D scene.
+
+Current limitations:
+- In 3D views, the camera is still drawn as a pinhole frustum, with its image on a flat image plane, so they are only approximate for fisheye cameras.
+- [`DepthImage`](../../reference/types/archetypes/depth_image.md)s are back-projected with the pinhole model.
+- Meshes and solid fills are not shown in views of a fisheye camera.
+- No other lens models are supported.
+
+Older Viewers ignore the coefficients and show the camera as a pinhole camera.
+
 
 ### View coordinates
 

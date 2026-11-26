@@ -1,0 +1,2 @@
+# The Kannala-Brandt fisheye example is new; it is on `main` once this is merged.
+^https://github\.com/rerun-io/rerun/tree/main/examples/python/kannala_brandt_fisheye
