@@ -111,6 +111,7 @@ examples = [
   "graphs",
   "imu_signals",
   "incremental_logging",
+  "kannala_brandt_fisheye",
   "lidar",
   "live_camera_edge_detection",
   "live_scrolling_plot",
@@ -196,6 +197,7 @@ graphs = { workspace = true }
 # human_pose_tracking = { workspace = true }
 imu_signals = { workspace = true }
 incremental_logging = { workspace = true }
+kannala_brandt_fisheye = { workspace = true }
 lidar = { workspace = true }
 live_camera_edge_detection = { workspace = true }
 live_scrolling_plot = { workspace = true }
@@ -253,6 +255,7 @@ members = [
   # "examples/python/human_pose_tracking",
   "examples/python/imu_signals",
   "examples/python/incremental_logging",
+  "examples/python/kannala_brandt_fisheye",
   "examples/python/lidar",
   "examples/python/live_camera_edge_detection",
   # "examples/python/live_depth_sensor",  # Excluded: requires Python <3.11

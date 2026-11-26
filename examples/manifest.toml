@@ -90,6 +90,7 @@ examples = [
   "hloc_glomap",
   "imu_signals",
   "instant_splat",
+  "kannala_brandt_fisheye",
   "kiss-icp",
   "lerobot_loader",
   "lidar",
