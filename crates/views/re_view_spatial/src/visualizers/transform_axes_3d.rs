@@ -252,11 +252,27 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
                     }
                 }
 
-                data.add_bounding_box_3d(
-                    data_result.entity_path.hash(),
-                    axis_bounding_box(axis_length, axis_length_is_fallback),
-                    *world_from_obj,
-                );
+                let bounding_box = axis_bounding_box(axis_length, axis_length_is_fallback);
+                if let Some(camera_warp) = camera_warp {
+                    let mut warped_bounding_box = re_math::BoundingBox::nothing();
+                    for corner in camera_warp
+                        .warp_points(*world_from_obj, bounding_box.corners())
+                        .flatten()
+                    {
+                        warped_bounding_box.extend(corner);
+                    }
+                    data.add_bounding_box_3d(
+                        data_result.entity_path.hash(),
+                        warped_bounding_box,
+                        glam::Affine3A::IDENTITY,
+                    );
+                } else {
+                    data.add_bounding_box_3d(
+                        data_result.entity_path.hash(),
+                        bounding_box,
+                        *world_from_obj,
+                    );
+                }
 
                 // Check for per-instance highlighting, fall back to overall entity highlighting
                 let outline_mask = query

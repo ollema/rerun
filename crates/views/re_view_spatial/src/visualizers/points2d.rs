@@ -139,6 +139,7 @@ impl Points2DVisualizer {
                     world_from_obj,
                     entity_path,
                     &keypoints,
+                    None,
                 )?;
             }
 

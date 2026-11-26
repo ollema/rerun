@@ -71,6 +71,7 @@ impl Lines3DVisualizer {
                 .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
             let mut obj_space_bounding_box = re_math::BoundingBox::nothing();
+            let mut warped_bounding_box = re_math::BoundingBox::nothing();
 
             let mut num_rendered_strips = 0usize;
             for (i, (strip, radius, &color)) in
@@ -92,6 +93,9 @@ impl Lines3DVisualizer {
                     for (warped_strip, flags) in
                         camera_warp.warp_line_strip_with_flags(points_in_view, flags)
                     {
+                        for &point in &warped_strip {
+                            warped_bounding_box.extend(point);
+                        }
                         let lines = line_batch
                             .add_strip(warped_strip.into_iter())
                             .flags(flags)
@@ -127,7 +131,19 @@ impl Lines3DVisualizer {
                 ent_data.strips.len()
             );
 
-            data.add_bounding_box_3d(entity_path.hash(), obj_space_bounding_box, world_from_obj);
+            if ent_context.camera_warp.is_some() {
+                data.add_bounding_box_3d(
+                    entity_path.hash(),
+                    warped_bounding_box,
+                    glam::Affine3A::IDENTITY,
+                );
+            } else {
+                data.add_bounding_box_3d(
+                    entity_path.hash(),
+                    obj_space_bounding_box,
+                    world_from_obj,
+                );
+            }
 
             data.ui_labels.extend(process_labels_3d(
                 LabeledBatch {

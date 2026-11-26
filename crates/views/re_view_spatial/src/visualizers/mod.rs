@@ -81,6 +81,7 @@ pub fn supports_camera_warp(visualizer: ViewSystemIdentifier) -> bool {
         cylinders3d::Cylinders3DVisualizer::identifier(),
         ellipsoids::Ellipsoids3DVisualizer::identifier(),
         lines3d::Lines3DVisualizer::identifier(),
+        points3d::Points3DVisualizer::identifier(),
         TransformAxes3DVisualizer::identifier(),
     ]
     .contains(&visualizer)
@@ -258,6 +259,7 @@ pub fn load_keypoint_connections(
     world_from_obj: glam::Affine3A,
     ent_path: &re_entity_db::EntityPath,
     keypoints: &Keypoints,
+    camera_warp: Option<&CameraWarp>,
 ) -> Result<(), ViewSystemExecutionError> {
     re_tracing::profile_function!();
 
@@ -284,7 +286,12 @@ pub fn load_keypoint_connections(
     // and should have warned already if there are multiple transforms.
     let mut line_batch = line_builder
         .batch("keypoint connections")
-        .world_from_obj(world_from_obj)
+        // Warped connections are transformed on the CPU.
+        .world_from_obj(if camera_warp.is_some() {
+            glam::Affine3A::IDENTITY
+        } else {
+            world_from_obj
+        })
         .picking_object_id(re_renderer::PickingLayerObjectId(ent_path.hash64()));
 
     // TODO(andreas): Make configurable. Should we pick up the point's radius and make this proportional?
@@ -313,15 +320,33 @@ pub fn load_keypoint_connections(
                 // Pretty hard to tell unfortunately, so we just swallow the error for now and don't report it.
                 continue;
             };
-            line_batch
-                .add_segment(*a, *b)
-                .radius(line_radius)
-                .color(color)
-                .flags(re_renderer::renderer::LineStripFlags::STRIP_FLAG_COLOR_GRADIENT)
-                // Select the entire object when clicking any of the lines.
-                .picking_instance_id(re_renderer::PickingLayerInstanceId(
-                    re_log_types::Instance::ALL.get(),
-                ));
+            let flags = re_renderer::renderer::LineStripFlags::STRIP_FLAG_COLOR_GRADIENT;
+            // Select the entire object when clicking any of the lines.
+            let picking_instance_id =
+                re_renderer::PickingLayerInstanceId(re_log_types::Instance::ALL.get());
+            if let Some(camera_warp) = camera_warp {
+                let points_in_view = [*a, *b].map(|p| world_from_obj.transform_point3(p));
+                for (warped_strip, flags) in
+                    camera_warp.warp_line_strip_with_flags(points_in_view, flags)
+                {
+                    line_batch
+                        .add_strip(warped_strip.into_iter())
+                        .radius(utilities::radius_without_transform(
+                            line_radius,
+                            world_from_obj,
+                        ))
+                        .color(color)
+                        .flags(flags)
+                        .picking_instance_id(picking_instance_id);
+                }
+            } else {
+                line_batch
+                    .add_segment(*a, *b)
+                    .radius(line_radius)
+                    .color(color)
+                    .flags(flags)
+                    .picking_instance_id(picking_instance_id);
+            }
         }
     }
 

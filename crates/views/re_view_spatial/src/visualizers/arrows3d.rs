@@ -69,6 +69,7 @@ impl Arrows3DVisualizer {
                 .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
             let mut obj_space_bounding_box = re_math::BoundingBox::nothing();
+            let mut warped_bounding_box = re_math::BoundingBox::nothing();
 
             let origins = clamped_or(ent_data.origins, &Position3D::ZERO);
 
@@ -95,6 +96,9 @@ impl Arrows3DVisualizer {
                     for (warped_strip, flags) in
                         camera_warp.warp_line_strip_with_flags(points_in_view, flags)
                     {
+                        for &point in &warped_strip {
+                            warped_bounding_box.extend(point);
+                        }
                         let strip = line_batch
                             .add_strip(warped_strip.into_iter())
                             .radius(radius)
@@ -121,7 +125,19 @@ impl Arrows3DVisualizer {
                 obj_space_bounding_box.extend(end);
             }
 
-            data.add_bounding_box_3d(entity_path.hash(), obj_space_bounding_box, world_from_obj);
+            if ent_context.camera_warp.is_some() {
+                data.add_bounding_box_3d(
+                    entity_path.hash(),
+                    warped_bounding_box,
+                    glam::Affine3A::IDENTITY,
+                );
+            } else {
+                data.add_bounding_box_3d(
+                    entity_path.hash(),
+                    obj_space_bounding_box,
+                    world_from_obj,
+                );
+            }
 
             {
                 let instance_positions = {

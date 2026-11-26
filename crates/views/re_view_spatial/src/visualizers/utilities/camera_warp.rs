@@ -122,6 +122,20 @@ impl CameraWarp {
         )
     }
 
+    /// Warps many points of an object that `view_from_obj` places in the view's target space.
+    ///
+    /// Yields `None` for the points that [`Self::warp_point`] rejects.
+    pub fn warp_points<'a>(
+        &'a self,
+        view_from_obj: glam::Affine3A,
+        points_in_obj: impl IntoIterator<Item = Vec3> + 'a,
+    ) -> impl Iterator<Item = Option<Vec3>> + 'a {
+        let camera_from_obj = self.camera_from_view * view_from_obj.as_daffine3();
+        points_in_obj.into_iter().map(move |point| {
+            self.warp_camera_point(camera_from_obj.transform_point3(point.as_dvec3()))
+        })
+    }
+
     /// Subdivides, clips and warps a line strip given in the view's target space.
     ///
     /// The strip is clipped at [`Self::theta_view`], so it may fall apart into several strips,
@@ -364,15 +378,26 @@ pub fn radius_without_transform(
     radius: re_renderer::Size,
     world_from_obj: glam::Affine3A,
 ) -> re_renderer::Size {
-    let Some(scene_units) = radius.scene_units() else {
-        return radius;
-    };
+    scale_scene_radius(radius, average_scale(world_from_obj))
+}
+
+/// The average scale that the renderer applies to radii in scene units of a batch with this transform.
+pub fn average_scale(world_from_obj: glam::Affine3A) -> f32 {
     let scale = glam::vec3(
         world_from_obj.matrix3.x_axis.length(),
         world_from_obj.matrix3.y_axis.length(),
         world_from_obj.matrix3.z_axis.length(),
     );
-    re_renderer::Size::new_scene_units(scene_units * scale.element_product().cbrt())
+    scale.element_product().cbrt()
+}
+
+/// Scales a radius in scene units, leaving radii in UI points unchanged.
+#[inline]
+pub fn scale_scene_radius(radius: re_renderer::Size, scale: f32) -> re_renderer::Size {
+    match radius.scene_units() {
+        Some(scene_units) => re_renderer::Size::new_scene_units(scene_units * scale),
+        None => radius,
+    }
 }
 
 #[cfg(test)]
@@ -643,6 +668,117 @@ mod tests {
             .expect("visible");
         assert!((warped.truncate() / warped.z - expected).length() < 1e-5);
         assert!((warped.length() - point_in_camera.as_dvec3().length()).abs() < 1e-5);
+    }
+
+    /// A non-trivial object transform, and its inverse to place test points in object space.
+    fn world_from_obj() -> (glam::Affine3A, glam::Affine3A) {
+        let world_from_obj = glam::Affine3A::from_scale_rotation_translation(
+            glam::Vec3::splat(2.0),
+            glam::Quat::from_rotation_y(0.3),
+            glam::vec3(1.0, -2.0, 0.5),
+        );
+        (world_from_obj, world_from_obj.inverse())
+    }
+
+    #[test]
+    fn points_beyond_the_fold_are_rejected() {
+        let calibration = &REAR_SIDE;
+        let warp = warp(calibration, None);
+        let (world_from_obj, obj_from_world) = world_from_obj();
+
+        let thetas = [10.0, 30.0, 50.0, 51.0, 60.0, 89.0, 90.0];
+        let points_in_obj =
+            thetas.map(|theta| obj_from_world.transform_point3(4.0 * direction(theta, 120.0)));
+        let visible: Vec<bool> = warp
+            .warp_points(world_from_obj, points_in_obj)
+            .map(|warped| warped.is_some())
+            .collect();
+        assert_eq!(visible, [true, true, true, false, false, false, false]);
+    }
+
+    #[test]
+    fn surround_points_behind_the_camera_land_on_kannala_brandt_pixels() {
+        let calibration = &SURROUND;
+        let model = model(calibration);
+        let warp = warp(calibration, Some(calibration.resolution));
+        let (world_from_obj, obj_from_world) = world_from_obj();
+
+        let points_in_camera = [
+            3.0 * direction(95.0, 0.0),
+            1.5 * direction(100.0, 135.0),
+            5.0 * direction(108.0, 250.0),
+            2.0 * direction(112.0, 300.0),
+        ];
+        let points_in_obj = points_in_camera.map(|point| obj_from_world.transform_point3(point));
+        for (point_in_camera, warped) in itertools::izip!(
+            points_in_camera,
+            warp.warp_points(world_from_obj, points_in_obj)
+        ) {
+            assert!(point_in_camera.z < 0.0);
+            let warped = warped.expect("within the surround view");
+            assert!(warped.z > 0.0, "in front of the drawing camera");
+            let expected = model
+                .project_normalized(point_in_camera.as_dvec3())
+                .expect("visible")
+                * calibration.focal_length;
+            let error = (pinhole_pixel(calibration, warped) - expected).length();
+            assert!(error < 1e-3, "{error} px off for {point_in_camera}");
+        }
+
+        // Beyond the view limit, close to straight behind the camera.
+        let behind = obj_from_world.transform_point3(direction(150.0, 0.0));
+        assert_eq!(
+            warp.warp_points(world_from_obj, [behind]).next(),
+            Some(None)
+        );
+    }
+
+    /// Point clouds are warped on the CPU every frame, so this must stay cheap.
+    #[test]
+    fn warping_100k_points_stays_within_budget() {
+        // The target is 5 ms; the hard limit leaves room for busy machines.
+        const TARGET: std::time::Duration = std::time::Duration::from_millis(5);
+        const BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+
+        let calibration = &SURROUND;
+        let warp = warp(calibration, Some(calibration.resolution));
+        let (world_from_obj, _) = world_from_obj();
+        let points: Vec<Vec3> = (0..100_000)
+            .map(|i| {
+                let i = i as f32;
+                glam::vec3(
+                    (i * 0.37).sin() * 5.0,
+                    (i * 0.11).cos() * 3.0,
+                    (i * 0.07).sin() * 4.0,
+                )
+            })
+            .collect();
+
+        let mut fastest = std::time::Duration::MAX;
+        let mut num_visible = 0;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let warped: Vec<Vec3> = warp
+                .warp_points(world_from_obj, points.iter().copied())
+                .flatten()
+                .collect();
+            fastest = fastest.min(start.elapsed());
+            num_visible = std::hint::black_box(warped).len();
+        }
+        assert!(num_visible > 0);
+
+        eprintln!("Warping 100k points took {fastest:?} ({num_visible} visible)");
+        if fastest > TARGET {
+            eprintln!("Warning: warping 100k points took longer than the {TARGET:?} target");
+        }
+        // Debug builds and shared CI machines are too slow or noisy for a hard limit.
+        if fastest > BUDGET {
+            if cfg!(debug_assertions) || std::env::var_os("CI").is_some() {
+                eprintln!("Warning: warping 100k points took longer than {BUDGET:?}");
+            } else {
+                panic!("Warping 100k points took {fastest:?}, more than {BUDGET:?}");
+            }
+        }
     }
 
     #[test]

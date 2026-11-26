@@ -23,8 +23,8 @@ use re_viewer_context::{
     VisualizerSystem, typed_fallback_for,
 };
 
-use super::utilities::LabeledBatch;
-use super::{Keypoints, SpatialViewVisualizerData, process_labels_3d};
+use super::utilities::{LabeledBatch, average_scale, scale_scene_radius};
+use super::{CameraWarp, Keypoints, SpatialViewVisualizerData, process_labels_3d};
 use crate::SpaceKind;
 use crate::contexts::SpatialSceneVisualizerInstructionContext;
 use crate::visualizers::{load_keypoint_connections, process_radius_slice};
@@ -142,6 +142,69 @@ impl Points3DCpu {
         let mut caches = self.sort_order_caches.lock();
         caches.resize_with(transform_index + 1, SortOrderCache::default);
         caches[transform_index].clone()
+    }
+}
+
+/// The visible points of a point cloud, warped into the 2D view of a Kannala-Brandt camera.
+struct WarpedPoints {
+    position_radii: Vec<PositionRadius>,
+    colors: Vec<egui::Color32>,
+
+    /// Instance ids of the visible points, ascending.
+    picking_ids: Vec<PickingLayerInstanceId>,
+
+    bounds: re_renderer::RobustBounds,
+}
+
+impl WarpedPoints {
+    fn new(camera_warp: &CameraWarp, world_from_obj: glam::Affine3A, cpu: &Points3DCpu) -> Self {
+        re_tracing::profile_function!();
+
+        let radius_scale = average_scale(world_from_obj);
+        let mut position_radii = Vec::with_capacity(cpu.position_radii.len());
+        let mut colors = Vec::with_capacity(cpu.position_radii.len());
+        let mut picking_ids = Vec::with_capacity(cpu.position_radii.len());
+
+        let warped_positions = camera_warp.warp_points(
+            world_from_obj,
+            cpu.position_radii.iter().map(|point| point.pos),
+        );
+        for (index, (point, warped_position)) in
+            std::iter::zip(&cpu.position_radii, warped_positions).enumerate()
+        {
+            let Some(pos) = warped_position else {
+                continue;
+            };
+            position_radii.push(PositionRadius {
+                pos,
+                radius: scale_scene_radius(point.radius, radius_scale),
+            });
+            colors.push(
+                cpu.colors
+                    .get(index)
+                    .or_else(|| cpu.colors.last())
+                    .copied()
+                    .unwrap_or(egui::Color32::WHITE),
+            );
+            picking_ids.push(cpu.picking_ids[index]);
+        }
+
+        let positions = position_radii.iter().map(|point| point.pos).collect_vec();
+        let bounds = re_renderer::RobustBounds::from_points(&positions);
+
+        Self {
+            position_radii,
+            colors,
+            picking_ids,
+            bounds,
+        }
+    }
+
+    /// The index of an instance among the visible points, if it is visible.
+    fn point_index(&self, instance: u64) -> Option<usize> {
+        self.picking_ids
+            .binary_search_by_key(&instance, |id| id.0)
+            .ok()
     }
 }
 
@@ -269,12 +332,34 @@ impl Points3DVisualizer {
 
                 let alpha_blend = transparency_enabled && cpu.has_transparency;
 
+                // Warped points are transformed on the CPU, and only the visible ones are drawn.
+                let warped = ent_context
+                    .camera_warp
+                    .map(|camera_warp| WarpedPoints::new(camera_warp, world_from_obj, &cpu));
+                let (batch_world_from_obj, bounds, position_radii, colors, picking_ids) =
+                    match &warped {
+                        Some(warped) => (
+                            glam::Affine3A::IDENTITY,
+                            warped.bounds,
+                            &warped.position_radii[..],
+                            &warped.colors[..],
+                            &warped.picking_ids[..],
+                        ),
+                        None => (
+                            world_from_obj,
+                            cpu.robust_bounds,
+                            &cpu.position_radii[..],
+                            &cpu.colors[..],
+                            &cpu.picking_ids[..],
+                        ),
+                    };
+
                 let mut point_batch = point_builder
                     .batch(entity_path.to_string())
                     .enable_shading(matches!(point_shading, PointShading::Gradient))
                     .enable_alpha_blending(alpha_blend)
-                    .world_from_obj(world_from_obj)
-                    .object_space_bounding_box(cpu.robust_bounds.exact)
+                    .world_from_obj(batch_world_from_obj)
+                    .object_space_bounding_box(bounds.exact)
                     .outline_mask_ids(ent_context.highlight.overall)
                     .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
@@ -283,16 +368,18 @@ impl Points3DVisualizer {
                 }
 
                 let mut point_range_builder =
-                    point_batch.add_points(&cpu.position_radii, &cpu.colors, &cpu.picking_ids);
+                    point_batch.add_points(position_radii, colors, picking_ids);
 
                 // Determine if there's any sub-ranges that need extra highlighting.
                 {
                     #[expect(clippy::iter_over_hash_type)]
                     // Non-overlapping per-instance mask ranges.
                     for (highlighted_key, instance_mask_ids) in &ent_context.highlight.instances {
-                        let highlighted_point_index = (highlighted_key.get()
-                            < num_instances as u64)
-                            .then_some(highlighted_key.get());
+                        let highlighted_point_index = match &warped {
+                            Some(warped) => warped.point_index(highlighted_key.get()),
+                            None => (highlighted_key.get() < num_instances as u64)
+                                .then_some(highlighted_key.get() as usize),
+                        };
                         if let Some(highlighted_point_index) = highlighted_point_index {
                             point_range_builder = point_range_builder
                                 .push_additional_outline_mask_ids_for_range(
@@ -306,12 +393,14 @@ impl Points3DVisualizer {
                     }
                 }
 
-                view_data.add_bounds(
-                    entity_path.hash(),
-                    cpu.robust_bounds,
-                    world_from_obj,
-                    SpaceKind::ThreeD,
-                );
+                if !bounds.exact.is_nothing() {
+                    view_data.add_bounds(
+                        entity_path.hash(),
+                        bounds,
+                        batch_world_from_obj,
+                        SpaceKind::ThreeD,
+                    );
+                }
 
                 if let Some(annotations) = ent_context.annotations {
                     load_keypoint_connections(
@@ -320,6 +409,7 @@ impl Points3DVisualizer {
                         world_from_obj,
                         entity_path,
                         &cpu.keypoints,
+                        ent_context.camera_warp,
                     )?;
                 }
 
@@ -506,5 +596,84 @@ impl VisualizerSystem for Points3DVisualizer {
                 line_builder.into_draw_data()?.into(),
             ])
             .with_visualizer_data(view_data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only visible points are drawn, but they keep the instance ids and colors of their instances.
+    #[test]
+    fn warped_points_keep_their_instances() {
+        // The `rear_side` calibration, whose view ends where its distortion folds over at 50.8°.
+        let model = re_camera_models::KannalaBrandt::new([-0.020, -0.300, 0.800, -0.800])
+            .expect("finite coefficients");
+        let camera_warp = CameraWarp::new(
+            model,
+            glam::DAffine3::IDENTITY,
+            glam::DVec2::splat(800.0),
+            glam::dvec2(485.0, 147.0),
+            None,
+        )
+        .expect("valid warp");
+
+        let direction = |theta_degrees: f32| {
+            let theta = theta_degrees.to_radians();
+            glam::vec3(theta.sin(), 0.0, theta.cos())
+        };
+        let positions = [
+            direction(60.0),
+            direction(10.0),
+            direction(80.0),
+            direction(30.0),
+        ];
+        let world_from_obj = glam::Affine3A::from_scale(glam::Vec3::splat(2.0));
+        let cpu = Points3DCpu {
+            position_radii: positions
+                .iter()
+                .map(|&pos| PositionRadius {
+                    pos,
+                    radius: re_renderer::Size::new_scene_units(0.5),
+                })
+                .collect(),
+            robust_bounds: re_renderer::RobustBounds::from_points(&positions),
+            picking_ids: (0..4).map(PickingLayerInstanceId).collect(),
+            keypoints: Keypoints::default(),
+            colors: [
+                egui::Color32::RED,
+                egui::Color32::GREEN,
+                egui::Color32::BLUE,
+                egui::Color32::YELLOW,
+            ]
+            .to_vec(),
+            has_transparency: false,
+            sort_order_caches: Mutex::new(Vec::new()),
+        };
+
+        let warped = WarpedPoints::new(&camera_warp, world_from_obj, &cpu);
+        assert_eq!(
+            warped.picking_ids,
+            [PickingLayerInstanceId(1), PickingLayerInstanceId(3)]
+        );
+        assert_eq!(warped.colors, [egui::Color32::GREEN, egui::Color32::YELLOW]);
+        assert_eq!(
+            (0..4).map(|i| warped.point_index(i)).collect_vec(),
+            [None, Some(0), None, Some(1)]
+        );
+        for point in &warped.position_radii {
+            let radius = point.radius;
+            assert_eq!(radius, re_renderer::Size::new_scene_units(1.0));
+        }
+        for (point, original) in
+            std::iter::zip(&warped.position_radii, [positions[1], positions[3]])
+        {
+            let expected = camera_warp
+                .warp_point(world_from_obj.transform_point3(original))
+                .expect("visible");
+            let pos = point.pos;
+            assert!(pos.distance(expected) < 1e-6);
+            assert!(warped.bounds.exact.contains(pos));
+        }
     }
 }

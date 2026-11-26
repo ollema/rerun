@@ -12,7 +12,9 @@ use re_sdk_types::{Archetype as _, archetypes};
 use re_test_context::TestContext;
 use re_test_context::external::egui_kittest;
 use re_test_viewport::TestContextExt as _;
-use re_viewer_context::{BlueprintContext as _, RecommendedView, ViewClass as _, ViewId};
+use re_viewer_context::{
+    BlueprintContext as _, RecommendedView, ViewClass as _, ViewId, ViewStateExt as _,
+};
 use re_viewport_blueprint::ViewBlueprint;
 
 /// Calibrations from `tests/python/kannala_brandt/calibrations.py`.
@@ -125,6 +127,16 @@ impl Calibration {
     }
 }
 
+/// The camera-space direction at an incidence angle `theta_degrees` from the optical axis.
+fn incidence_direction(theta_degrees: f64, azimuth_degrees: f64) -> DVec3 {
+    let (theta, azimuth) = (theta_degrees.to_radians(), azimuth_degrees.to_radians());
+    DVec3::new(
+        theta.sin() * azimuth.cos(),
+        theta.sin() * azimuth.sin(),
+        theta.cos(),
+    )
+}
+
 /// A rigid camera pose that is neither axis-aligned nor at the origin, so the warp has to undo it.
 struct Scene {
     world_from_camera: glam::DAffine3,
@@ -210,7 +222,7 @@ fn box_edges(center: DVec3, half_size: DVec3) -> Vec<(DVec3, DVec3)> {
         .collect()
 }
 
-/// Boxes, lines, an arrow and transform axes, plus white 2D oracle polylines along their projected edges.
+/// Boxes, lines, an arrow, transform axes and points, plus white 2D oracle polylines and points underneath.
 ///
 /// The 3D content draws on top of the thicker oracle, so it should run along the middle of a white halo.
 fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
@@ -275,6 +287,24 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
             .with_archetype_auto_row(TimePoint::STATIC, &archetypes::TransformAxes3D::new(0.5))
     });
 
+    // Inside the image, beyond 90° from the optical axis, and almost straight behind the camera.
+    let points_in_camera = [
+        calibration.point_at([0.15, 0.5], 3.0),
+        calibration.point_at([0.85, 0.5], 3.0),
+        calibration.point_at([0.5, 0.85], 3.0),
+        3.0 * incidence_direction(70.0, 0.0),
+        3.0 * incidence_direction(100.0, 180.0),
+        3.0 * incidence_direction(150.0, 90.0),
+    ];
+    test_context.log_entity("world/points", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Points3D::new(points_in_camera.map(|point| scene.world(point)))
+                .with_colors([0xFFFF00FF_u32])
+                .with_radii([Radius::new_ui_points(3.0)]),
+        )
+    });
+
     let axes_in_world =
         [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| (axes_origin, axes_origin + 0.5 * axis));
     let oracle = itertools::chain!(
@@ -294,6 +324,17 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
                 &archetypes::LineStrips2D::new(oracle)
                     .with_colors([0xFFFFFFFF_u32])
                     .with_radii([Radius::new_ui_points(2.5)]),
+            )
+            .with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::Points2D::new(
+                    points_in_camera
+                        .iter()
+                        .filter_map(|&point| calibration.pixel(point))
+                        .map(|pixel| pixel.as_vec2().to_array()),
+                )
+                .with_colors([0xFFFFFFFF_u32])
+                .with_radii([Radius::new_ui_points(4.5)]),
             )
             .with_archetype_auto_row(
                 TimePoint::STATIC,
@@ -346,19 +387,22 @@ fn test_snapshot(calibration: &Calibration) {
     harness.snapshot(format!("kannala_brandt_3d_in_2d_{}", calibration.name));
 }
 
-/// The 3D boxes, lines, arrow and axes run along the middle of the white 2D oracle polylines.
+/// The 3D boxes, lines, arrow and axes run along the middle of the white 2D oracle polylines,
+/// and the 3D points sit on the white 2D oracle points.
 #[test]
 fn test_kannala_brandt_3d_in_2d_front_wide() {
     test_snapshot(&FRONT_WIDE);
 }
 
 /// The long horizontal line is clipped where the distortion folds over, left and right outside the image.
+/// Only the points inside the image are drawn.
 #[test]
 fn test_kannala_brandt_3d_in_2d_rear_side() {
     test_snapshot(&REAR_SIDE);
 }
 
-/// The line behind the camera shows up at both sides, beyond 90° from the optical axis.
+/// The line behind the camera shows up at both sides, beyond 90° from the optical axis,
+/// and so does the point at 100°.
 #[test]
 fn test_kannala_brandt_3d_in_2d_surround() {
     test_snapshot(&SURROUND);
@@ -383,14 +427,19 @@ const MARKER_FRACTIONS: [[f64; 2]; 10] = [
     [0.94, 0.8],
 ];
 
-/// Renders single-colour marker crosses, either as 3D line strips or as 2D crosses at the oracle pixels.
+/// Pixel fractions of the marker points, away from the crosses.
+const MARKER_POINT_FRACTIONS: [[f64; 2]; 4] = [[0.15, 0.5], [0.35, 0.5], [0.65, 0.5], [0.85, 0.5]];
+
+/// Renders single-colour marker crosses and points, either in 3D or in 2D at the oracle pixels.
 fn render_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
     let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
     let scene = Scene::new();
     scene.log_camera(&mut test_context, calibration);
 
     let radii = [Radius::new_ui_points(1.5)];
+    let point_radii = [Radius::new_ui_points(3.0)];
     let centers = MARKER_FRACTIONS.map(|fraction| calibration.point_at(fraction, 5.0));
+    let points = MARKER_POINT_FRACTIONS.map(|fraction| calibration.point_at(fraction, 5.0));
     if in_3d {
         let arms = centers.iter().flat_map(|&center| {
             // Arms perpendicular to the ray, about `MARKER_ARM_PIXELS` long on the image.
@@ -406,12 +455,19 @@ fn render_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
             })
         });
         test_context.log_entity("world/markers", |builder| {
-            builder.with_archetype_auto_row(
-                TimePoint::STATIC,
-                &archetypes::LineStrips3D::new(arms)
-                    .with_colors([MARKER_COLOR])
-                    .with_radii(radii),
-            )
+            builder
+                .with_archetype_auto_row(
+                    TimePoint::STATIC,
+                    &archetypes::LineStrips3D::new(arms)
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(radii),
+                )
+                .with_archetype_auto_row(
+                    TimePoint::STATIC,
+                    &archetypes::Points3D::new(points.map(|point| scene.world(point)))
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(point_radii),
+                )
         });
     } else {
         let half_arm = 0.5 * MARKER_ARM_PIXELS;
@@ -426,13 +482,27 @@ fn render_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
                 ]
             })
         });
+        let point_pixels = points.map(|point| {
+            calibration
+                .pixel(point)
+                .expect("markers are inside the image")
+                .as_vec2()
+                .to_array()
+        });
         test_context.log_entity("world/camera/markers", |builder| {
-            builder.with_archetype_auto_row(
-                TimePoint::STATIC,
-                &archetypes::LineStrips2D::new(arms)
-                    .with_colors([MARKER_COLOR])
-                    .with_radii(radii),
-            )
+            builder
+                .with_archetype_auto_row(
+                    TimePoint::STATIC,
+                    &archetypes::LineStrips2D::new(arms)
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(radii),
+                )
+                .with_archetype_auto_row(
+                    TimePoint::STATIC,
+                    &archetypes::Points2D::new(point_pixels)
+                        .with_colors([MARKER_COLOR])
+                        .with_radii(point_radii),
+                )
         });
     }
 
@@ -496,13 +566,13 @@ fn test_marker_pixels(calibration: &Calibration) {
     let expected = marker_centroids(&render_markers(calibration, false));
     assert_eq!(
         expected.len(),
-        MARKER_FRACTIONS.len(),
-        "every oracle cross is a separate blob"
+        MARKER_FRACTIONS.len() + MARKER_POINT_FRACTIONS.len(),
+        "every oracle cross and point is a separate blob"
     );
     assert_eq!(
         warped.len(),
         expected.len(),
-        "every warped 3D cross is a separate blob"
+        "every warped 3D cross and point is a separate blob"
     );
 
     let max_error = expected
@@ -525,7 +595,7 @@ fn test_marker_pixels(calibration: &Calibration) {
     );
 }
 
-/// The centroids of 3D marker crosses are within 1 screen pixel of crosses at their Kannala-Brandt pixels.
+/// The centroids of 3D marker crosses and points are within 1 screen pixel of 2D ones at their Kannala-Brandt pixels.
 #[test]
 fn test_kannala_brandt_3d_in_2d_pixels_front_wide() {
     test_marker_pixels(&FRONT_WIDE);
@@ -539,6 +609,71 @@ fn test_kannala_brandt_3d_in_2d_pixels_rear_side() {
 #[test]
 fn test_kannala_brandt_3d_in_2d_pixels_surround() {
     test_marker_pixels(&SURROUND);
+}
+
+// --- Bounds ---
+
+/// Only warped, visible content counts towards the view's bounds.
+#[test]
+fn test_kannala_brandt_3d_in_2d_bounds() {
+    let calibration = &REAR_SIDE;
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let scene = Scene::new();
+    scene.log_camera(&mut test_context, calibration);
+
+    // Beyond the fold at 50.8°, so these are not drawn.
+    let hidden = [
+        1000.0 * incidence_direction(70.0, 0.0),
+        1000.0 * incidence_direction(120.0, 90.0),
+    ];
+    let visible = [
+        calibration.point_at([0.4, 0.5], 4.0),
+        calibration.point_at([0.6, 0.5], 4.0),
+    ];
+    test_context.log_entity("world/hidden_points", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Points3D::new(hidden.map(|point| scene.world(point))),
+        )
+    });
+    test_context.log_entity("world/points", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Points3D::new(
+                itertools::chain!(visible, hidden).map(|point| scene.world(point)),
+            ),
+        )
+    });
+
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.0));
+    drop(build_harness(
+        &test_context,
+        view_id,
+        calibration.snapshot_size,
+    ));
+
+    let view_states = test_context.view_states.lock();
+    let state = view_states
+        .get(&test_context.recording_store_id, view_id)
+        .expect("the view ran")
+        .downcast_ref::<re_view_spatial::SpatialViewState>()
+        .expect("SpatialView2D should use SpatialViewState");
+    let per_entity = &state.bounding_boxes.per_entity;
+
+    assert!(
+        per_entity
+            .get(&EntityPath::from("world/hidden_points").hash())
+            .is_none_or(|bbox| bbox.is_nothing()),
+        "{per_entity:?}"
+    );
+
+    // The hidden points are 1000 units away, the visible ones only 4.
+    let points_bbox = per_entity[&EntityPath::from("world/points").hash()];
+    assert!(points_bbox.is_something(), "{points_bbox:?}");
+    assert!(
+        points_bbox.size().max_element() < 10.0,
+        "hidden points count towards the bounds: {points_bbox:?}"
+    );
 }
 
 // --- Unsupported content ---

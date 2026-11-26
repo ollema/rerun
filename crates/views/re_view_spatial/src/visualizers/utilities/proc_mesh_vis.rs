@@ -227,6 +227,7 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
             .picking_object_id(re_renderer::PickingLayerObjectId(entity_path.hash64()));
 
         let mut world_space_bounding_box = re_math::BoundingBox::nothing();
+        let mut warped_bounding_box = re_math::BoundingBox::nothing();
 
         let world_from_instances = std::iter::chain(
             &target_from_instances,
@@ -300,6 +301,9 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
                         for (warped_strip, flags) in
                             camera_warp.warp_line_strip_with_flags(points_in_view, flags)
                         {
+                            for &point in &warped_strip {
+                                warped_bounding_box.extend(point);
+                            }
                             let strip_builder = line_batch
                                 .add_strip(warped_strip.into_iter())
                                 .color(color)
@@ -374,7 +378,11 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
 
         self.data.add_bounding_box_3d(
             entity_path.hash(),
-            world_space_bounding_box,
+            if ent_context.camera_warp.is_some() {
+                warped_bounding_box
+            } else {
+                world_space_bounding_box
+            },
             glam::Affine3A::IDENTITY,
         );
 
