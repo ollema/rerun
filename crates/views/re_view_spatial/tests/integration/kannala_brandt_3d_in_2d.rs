@@ -4,8 +4,9 @@
 
 use glam::{DVec2, DVec3};
 use re_camera_models::KannalaBrandt;
+use re_entity_db::InstancePath;
 use re_log_types::{EntityPath, EntityPathFilter, TimePoint};
-use re_sdk_types::blueprint::archetypes::VisualBounds2D;
+use re_sdk_types::blueprint::archetypes::{EyeControls3D, VisualBounds2D};
 use re_sdk_types::components::{FillMode, Radius, RotationAxisAngle};
 use re_sdk_types::encodings::{Angle, Range2D};
 use re_sdk_types::{Archetype as _, archetypes};
@@ -13,9 +14,10 @@ use re_test_context::TestContext;
 use re_test_context::external::egui_kittest;
 use re_test_viewport::TestContextExt as _;
 use re_viewer_context::{
-    BlueprintContext as _, RecommendedView, ViewClass as _, ViewId, ViewStateExt as _,
+    BlueprintContext as _, Item, ItemCollection, ItemContext, RecommendedView, ViewClass as _,
+    ViewId, ViewStateExt as _, ViewerContext,
 };
-use re_viewport_blueprint::ViewBlueprint;
+use re_viewport_blueprint::{ViewBlueprint, ViewportBlueprint};
 
 /// Calibrations from `tests/python/kannala_brandt/calibrations.py`.
 struct Calibration {
@@ -222,6 +224,37 @@ fn box_edges(center: DVec3, half_size: DVec3) -> Vec<(DVec3, DVec3)> {
         .collect()
 }
 
+const BOX_HALF_SIZE: DVec3 = DVec3::splat(0.4);
+
+/// Logs three wireframe boxes 4 units away, left, middle and right in the image.
+///
+/// Returns their world-space centers.
+fn log_boxes(
+    test_context: &mut TestContext,
+    scene: &Scene,
+    calibration: &Calibration,
+) -> [DVec3; 3] {
+    let box_centers = [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]].map(|fraction| {
+        DVec3::from(
+            scene
+                .world(calibration.point_at(fraction, 4.0))
+                .map(f64::from),
+        )
+    });
+    test_context.log_entity("world/boxes", |builder| {
+        builder.with_archetype_auto_row(
+            TimePoint::STATIC,
+            &archetypes::Boxes3D::from_centers_and_half_sizes(
+                box_centers.map(|center| center.as_vec3().to_array()),
+                [BOX_HALF_SIZE.as_vec3().to_array(); 3],
+            )
+            .with_colors([0xFF4040FF_u32, 0x40FF40FF, 0x4080FFFF])
+            .with_radii([Radius::new_ui_points(1.0)]),
+        )
+    });
+    box_centers
+}
+
 /// Boxes, lines, an arrow, transform axes and points, plus white 2D oracle polylines and points underneath.
 ///
 /// The 3D content draws on top of the thicker oracle, so it should run along the middle of a white halo.
@@ -231,20 +264,7 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
 
     let world = |point: DVec3| DVec3::from(scene.world(point).map(f64::from));
 
-    let half_size = DVec3::splat(0.4);
-    let box_centers = [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]]
-        .map(|fraction| world(calibration.point_at(fraction, 4.0)));
-    test_context.log_entity("world/boxes", |builder| {
-        builder.with_archetype_auto_row(
-            TimePoint::STATIC,
-            &archetypes::Boxes3D::from_centers_and_half_sizes(
-                box_centers.map(|center| center.as_vec3().to_array()),
-                [half_size.as_vec3().to_array(); 3],
-            )
-            .with_colors([0xFF4040FF_u32, 0x40FF40FF, 0x4080FFFF])
-            .with_radii([Radius::new_ui_points(1.0)]),
-        )
-    });
+    let box_centers = log_boxes(test_context, &scene, calibration);
 
     // From straight ahead to far beyond the image on both sides, and behind the camera.
     let lines_in_camera = [
@@ -311,7 +331,7 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
     let oracle = itertools::chain!(
         box_centers
             .iter()
-            .flat_map(|&center| box_edges(center, half_size)),
+            .flat_map(|&center| box_edges(center, BOX_HALF_SIZE)),
         lines_in_world,
         [(arrow_origin, arrow_tip)],
         axes_in_world,
@@ -346,26 +366,29 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
 }
 
 fn setup_view(test_context: &mut TestContext, bounds: Range2D) -> ViewId {
-    test_context.setup_viewport_blueprint(|ctx, blueprint| {
-        let view = ViewBlueprint::new(
-            re_view_spatial::SpatialView2D::identifier(),
-            RecommendedView {
-                origin: EntityPath::from("world/camera"),
-                query_filter: EntityPathFilter::all(),
-            },
-        );
-        let property_path = re_viewport_blueprint::entity_path_for_view_property(
-            view.id,
-            ctx.store_context
-                .blueprint
-                .storage_engine()
-                .store()
-                .entity_tree(),
-            VisualBounds2D::name(),
-        );
-        ctx.save_blueprint_archetype(property_path, &VisualBounds2D::new(bounds));
-        blueprint.add_view_at_root(view)
-    })
+    test_context.setup_viewport_blueprint(|ctx, blueprint| add_2d_view(ctx, blueprint, bounds))
+}
+
+/// Adds a 2D view of the camera's image, showing `bounds`.
+fn add_2d_view(ctx: &ViewerContext<'_>, blueprint: &ViewportBlueprint, bounds: Range2D) -> ViewId {
+    let view = ViewBlueprint::new(
+        re_view_spatial::SpatialView2D::identifier(),
+        RecommendedView {
+            origin: EntityPath::from("world/camera"),
+            query_filter: EntityPathFilter::all(),
+        },
+    );
+    let property_path = re_viewport_blueprint::entity_path_for_view_property(
+        view.id,
+        ctx.store_context
+            .blueprint
+            .storage_engine()
+            .store()
+            .entity_tree(),
+        VisualBounds2D::name(),
+    );
+    ctx.save_blueprint_archetype(property_path, &VisualBounds2D::new(bounds));
+    blueprint.add_view_at_root(view)
 }
 
 fn build_harness(
@@ -831,4 +854,172 @@ fn test_kannala_brandt_3d_in_2d_unsupported_content() {
         image.pixels().all(|pixel| marker_weight(pixel) < 20.0),
         "unsupported content was drawn"
     );
+}
+
+// --- Hover ---
+
+/// The 3D view's height below the 2D view in the hover harness.
+const HOVER_3D_VIEW_HEIGHT: f32 = 400.0;
+
+/// A 2D view of the camera's image above a 3D view of the world, showing the camera and the boxes.
+struct HoverViews {
+    test_context: TestContext,
+    view_2d: ViewId,
+    view_3d: ViewId,
+    box_centers: [DVec3; 3],
+
+    /// What the next frames hover, instead of what is under the pointer.
+    hovered: parking_lot::Mutex<Option<ItemCollection>>,
+
+    /// Where the 2D view was drawn in the last frame.
+    rect_2d: parking_lot::Mutex<egui::Rect>,
+}
+
+impl HoverViews {
+    /// The 3D view looks from `eye_in_camera` at `look_target_in_camera`, with `up_in_camera` pointing up.
+    fn new(
+        calibration: &Calibration,
+        eye_in_camera: DVec3,
+        look_target_in_camera: DVec3,
+        up_in_camera: DVec3,
+    ) -> Self {
+        let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+        test_context.register_view_class::<re_view_spatial::SpatialView3D>();
+        let scene = Scene::new();
+        scene.log_camera(&mut test_context, calibration);
+        let box_centers = log_boxes(&mut test_context, &scene, calibration);
+
+        let (view_2d, view_3d) = test_context.setup_viewport_blueprint(|ctx, blueprint| {
+            let view_2d = add_2d_view(ctx, blueprint, calibration.bounds(0.0));
+            let view_3d = ViewBlueprint::new(
+                re_view_spatial::SpatialView3D::identifier(),
+                RecommendedView {
+                    origin: EntityPath::from("world"),
+                    query_filter: EntityPathFilter::all(),
+                },
+            );
+            let property_path = re_viewport_blueprint::entity_path_for_view_property(
+                view_3d.id,
+                ctx.store_context
+                    .blueprint
+                    .storage_engine()
+                    .store()
+                    .entity_tree(),
+                EyeControls3D::name(),
+            );
+            let up_in_world = scene.world_from_camera.transform_vector3(up_in_camera);
+            ctx.save_blueprint_archetype(
+                property_path,
+                &EyeControls3D::new()
+                    .with_position(scene.world(eye_in_camera))
+                    .with_look_target(scene.world(look_target_in_camera))
+                    .with_eye_up(up_in_world.as_vec3().to_array()),
+            );
+            (view_2d, blueprint.add_view_at_root(view_3d))
+        });
+
+        Self {
+            test_context,
+            view_2d,
+            view_3d,
+            box_centers,
+            hovered: Default::default(),
+            rect_2d: parking_lot::Mutex::new(egui::Rect::NOTHING),
+        }
+    }
+
+    /// The 2D view has the aspect ratio of the image, so it shows exactly the image.
+    fn build_harness(&self, calibration: &Calibration) -> egui_kittest::Harness<'_> {
+        let [width, _] = calibration.snapshot_size;
+        let aspect_ratio = (calibration.resolution[1] / calibration.resolution[0]) as f32;
+        let test_context = &self.test_context;
+        let mut harness = test_context
+            .setup_kittest_for_rendering_3d([width, width * aspect_ratio + HOVER_3D_VIEW_HEIGHT])
+            .build_ui(move |ui| {
+                test_context.run_ui(ui, |ctx, ui| {
+                    if let Some(hovered) = &*self.hovered.lock() {
+                        ctx.selection_state().set_hovered(hovered.clone());
+                    }
+                    let rect = ui.max_rect();
+                    let (rect_2d, rect_3d) =
+                        rect.split_top_bottom_at_y(rect.top() + rect.width() * aspect_ratio);
+                    *self.rect_2d.lock() = rect_2d;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect_2d), |ui| {
+                        test_context.ui_for_single_view(ui, ctx, self.view_2d);
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect_3d), |ui| {
+                        test_context.ui_for_single_view(ui, ctx, self.view_3d);
+                    });
+                });
+                test_context.handle_system_commands(ui.ctx());
+            });
+        harness.run();
+        harness
+    }
+}
+
+/// Hovering the edge of the left box near the image border in the 2D view hovers the box,
+/// and the hover ray in the 3D view goes from the camera through that edge.
+#[test]
+fn test_kannala_brandt_hover_front_wide() {
+    let calibration = &FRONT_WIDE;
+    let scene = Scene::new();
+    let left_box = calibration.point_at([0.1, 0.5], 4.0);
+    let views = HoverViews::new(
+        calibration,
+        DVec3::new(1.0, -3.0, -2.0),
+        0.5 * left_box,
+        DVec3::NEG_Y,
+    );
+    let mut harness = views.build_harness(calibration);
+
+    // The middle of the leftmost edge of the left box, about 50° off the optical axis.
+    let edge_pixel = box_edges(views.box_centers[0], BOX_HALF_SIZE)
+        .into_iter()
+        .flat_map(|(start, end)| oracle_segment(&scene, calibration, start, end))
+        .map(|strip| DVec2::from(strip[strip.len() / 2].map(f64::from)))
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the left box is visible");
+    assert!(
+        edge_pixel.x < 0.1 * calibration.resolution[0],
+        "{edge_pixel}"
+    );
+
+    let rect_2d = *views.rect_2d.lock();
+    let screen_from_pixel = f64::from(rect_2d.width()) / calibration.resolution[0];
+    let pointer = rect_2d.min + (screen_from_pixel * edge_pixel).as_vec2().to_array().into();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pointer));
+    // GPU picking results arrive after rendering.
+    for _ in 0..3 {
+        harness.render().expect("rendering the harness");
+        harness.run();
+    }
+
+    let hovered = views
+        .test_context
+        .selection_state
+        .lock()
+        .hovered_items()
+        .clone();
+    let (item, context) = hovered.iter().next().expect("something is hovered");
+    assert!(
+        matches!(item, Item::DataResult(address) if address.instance_path == InstancePath::instance("world/boxes", 0)),
+        "the left box should be hovered: {hovered:?}"
+    );
+    let Some(ItemContext::TwoD { pos, .. }) = context else {
+        panic!("hovering a 2D view gives a 2D context: {context:?}");
+    };
+    assert!(
+        pos.truncate().as_dvec2().distance(edge_pixel) < 0.5,
+        "the pointer is at pixel {pos}, not at the edge pixel {edge_pixel}"
+    );
+
+    // Keep the hover, but without the hover tooltip covering the 3D view.
+    *views.hovered.lock() = Some(hovered);
+    harness.input_mut().events.push(egui::Event::PointerGone);
+    harness.run();
+    harness.snapshot("kannala_brandt_hover_front_wide");
 }

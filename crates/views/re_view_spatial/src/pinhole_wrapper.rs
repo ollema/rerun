@@ -74,6 +74,20 @@ impl PinholeWrapper {
 
         self.pinhole.project(point_in_image_unprojected)
     }
+
+    /// The world-space point at a depth along the ray through a pixel, see [`Pinhole::unproject`].
+    ///
+    /// The ray points backwards for pixels of a Kannala-Brandt camera that see more than 90° off its axis.
+    /// Returns `None` for pixels that no ray of a Kannala-Brandt camera reaches.
+    pub fn unproject_from_2d(&self, pixel_and_depth: Vec3) -> Option<Vec3> {
+        let point_in_image_unprojected = self.pinhole.unproject(pixel_and_depth)?;
+        let world_from_image = glam::Affine3A::from(self.world_from_camera)
+            * glam::Affine3A::from_mat3(
+                self.pinhole_view_coordinates
+                    .from_other(&image_view_coordinates()),
+            );
+        Some(world_from_image.transform_point3(point_in_image_unprojected))
+    }
 }
 
 #[cfg(test)]
@@ -123,9 +137,10 @@ mod tests {
         )
     }
 
-    /// The 3D-to-2D hover dot lands on the Kannala-Brandt pixel of the hovered point.
+    /// The 3D-to-2D hover dot lands on the Kannala-Brandt pixel of the hovered point,
+    /// and the 2D-to-3D hover ray through that pixel goes back through the point.
     #[test]
-    fn hover_dot_lands_on_the_kannala_brandt_pixel() {
+    fn hover_dot_and_ray_use_the_kannala_brandt_model() {
         let camera = front_wide_camera();
         let model = camera
             .pinhole
@@ -150,6 +165,14 @@ mod tests {
             "{projected} should be at {expected_pixel}"
         );
         assert!((projected.z - 3.0).abs() < 1e-4, "{projected}");
+
+        let unprojected = camera
+            .unproject_from_2d(projected)
+            .expect("the pixel has a ray");
+        assert!(
+            unprojected.distance(point_in_world) < 1e-4,
+            "{unprojected} should be at {point_in_world}"
+        );
 
         let behind_the_camera = camera
             .world_from_camera

@@ -10,7 +10,6 @@ use re_sdk_types::blueprint::archetypes::{
 };
 use re_sdk_types::blueprint::components::{Enabled, GridSpacing};
 use re_sdk_types::components::{ViewCoordinates, Visible};
-use re_tf::image_view_coordinates;
 use re_ui::{ContextExt as _, Help, IconText, MouseButtonText, UiExt as _, icons};
 use re_view::controls::{
     DRAG_PAN3D_BUTTON, ROLL_MOUSE_ALT, ROLL_MOUSE_MODIFIER, ROTATE3D_BUTTON, RuntimeModifiers,
@@ -639,16 +638,11 @@ fn show_projections_from_2d_space(
                 } else {
                     cam.picture_plane_distance
                 };
-                let stop_in_image_plane = cam
-                    .pinhole
-                    .unproject_as_ideal_pinhole(glam::vec3(pos.x, pos.y, depth));
-
-                let world_from_image = glam::Affine3A::from(cam.world_from_camera)
-                    * glam::Affine3A::from_mat3(
-                        cam.pinhole_view_coordinates
-                            .from_other(&image_view_coordinates()),
-                    );
-                let stop_in_world = world_from_image.transform_point3(stop_in_image_plane);
+                // Pixels of a Kannala-Brandt camera that no ray reaches get no ray.
+                let Some(stop_in_world) = cam.unproject_from_2d(glam::vec3(pos.x, pos.y, depth))
+                else {
+                    return;
+                };
 
                 let origin = cam.position();
 
