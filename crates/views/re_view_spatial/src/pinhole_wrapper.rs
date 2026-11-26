@@ -137,6 +137,22 @@ mod tests {
         )
     }
 
+    /// The `surround` calibration from `tests/python/kannala_brandt/calibrations.py`,
+    /// which sees up to 113.6° off its axis.
+    fn surround_camera() -> PinholeWrapper {
+        camera(
+            [0.068, 0.002, 0.004, -0.0017],
+            198.0,
+            glam::vec2(416.0, 288.0),
+            glam::vec2(832.0, 576.0),
+        )
+    }
+
+    /// The camera-space (RDF) point of a world-space point.
+    fn rdf_from_world(camera: &PinholeWrapper, point_in_world: Vec3) -> Vec3 {
+        camera.cam_from_world().transform_point3(point_in_world) * glam::vec3(1.0, -1.0, -1.0)
+    }
+
     /// The 3D-to-2D hover dot lands on the Kannala-Brandt pixel of the hovered point,
     /// and the 2D-to-3D hover ray through that pixel goes back through the point.
     #[test]
@@ -178,5 +194,60 @@ mod tests {
             .world_from_camera
             .transform_point3(glam::vec3(0.0, 0.0, 3.0));
         assert_eq!(camera.project_onto_2d(behind_the_camera), None);
+    }
+
+    /// A surround pixel 100° off the optical axis gets a hover ray that points backwards.
+    #[test]
+    fn surround_hover_ray_points_backwards() {
+        let camera = surround_camera();
+        let model = camera
+            .pinhole
+            .kannala_brandt
+            .expect("Kannala-Brandt camera");
+
+        let theta = 100_f64.to_radians();
+        let theta_d = model
+            .project_normalized(glam::dvec3(theta.sin(), 0.0, theta.cos()))
+            .expect("visible")
+            .x as f32;
+
+        for direction in [-1.0, 1.0] {
+            let pixel = glam::vec2(416.0 + direction * 198.0 * theta_d, 288.0);
+
+            let stop = camera
+                .unproject_from_2d(pixel.extend(2.0))
+                .expect("the pixel has a ray");
+            let stop_in_rdf = rdf_from_world(&camera, stop);
+            assert!(
+                stop_in_rdf.z < 0.0,
+                "{pixel}: {stop_in_rdf} points forwards"
+            );
+            assert!((stop_in_rdf.length() - 2.0).abs() < 1e-4, "{stop_in_rdf}");
+            let theta = stop_in_rdf.truncate().length().atan2(stop_in_rdf.z);
+            assert!(
+                (theta.to_degrees() - 100.0).abs() < 1e-2,
+                "{pixel}: {} degrees off the axis",
+                theta.to_degrees()
+            );
+            assert_eq!(stop_in_rdf.x.signum(), direction, "{stop_in_rdf}");
+        }
+    }
+
+    /// The surround image corners are beyond the fold, so they have no hover ray.
+    #[test]
+    fn surround_corners_have_no_hover_ray() {
+        let camera = surround_camera();
+        for corner in [
+            glam::vec2(0.0, 0.0),
+            glam::vec2(832.0, 0.0),
+            glam::vec2(0.0, 576.0),
+            glam::vec2(832.0, 576.0),
+        ] {
+            assert_eq!(
+                camera.unproject_from_2d(corner.extend(2.0)),
+                None,
+                "{corner}"
+            );
+        }
     }
 }

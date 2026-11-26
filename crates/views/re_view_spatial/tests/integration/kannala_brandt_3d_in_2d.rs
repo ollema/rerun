@@ -956,6 +956,21 @@ impl HoverViews {
         harness.run();
         harness
     }
+
+    /// Hovers `pixel` of the camera's image in the 2D view, without anything under the pointer.
+    fn hover_pixel(&self, harness: &mut egui_kittest::Harness<'_>, pixel: DVec2) {
+        let camera_frame =
+            re_tf::TransformFrameIdHash::from_entity_path(&EntityPath::from("world/camera"));
+        *self.hovered.lock() = Some(ItemCollection::from_items_and_context([(
+            Item::View(self.view_2d),
+            Some(ItemContext::TwoD {
+                space_2d_target_frame: camera_frame,
+                pos: pixel.as_vec2().extend(f32::INFINITY),
+            }),
+        )]));
+        // Views see what was hovered in the previous frame.
+        harness.run_steps(2);
+    }
 }
 
 /// Hovering the edge of the left box near the image border in the 2D view hovers the box,
@@ -1022,4 +1037,38 @@ fn test_kannala_brandt_hover_front_wide() {
     harness.input_mut().events.push(egui::Event::PointerGone);
     harness.run();
     harness.snapshot("kannala_brandt_hover_front_wide");
+}
+
+/// Hovering the surround image 100° off the optical axis gives a hover ray that points backwards,
+/// and hovering its corners, beyond the fold, gives no ray and doesn't panic.
+#[test]
+fn test_kannala_brandt_hover_surround() {
+    let calibration = &SURROUND;
+    let views = HoverViews::new(
+        calibration,
+        // Straight from above, with the camera looking up the screen.
+        DVec3::new(0.0, -6.0, 0.5),
+        DVec3::new(0.0, 0.0, 0.5),
+        DVec3::Z,
+    );
+    let mut harness = views.build_harness(calibration);
+
+    let theta_d = calibration
+        .model()
+        .project_normalized(incidence_direction(100.0, 0.0))
+        .expect("visible")
+        .x;
+    let backwards_pixel =
+        calibration.principal_point() + DVec2::new(calibration.focal_length * theta_d, 0.0);
+    assert!(
+        backwards_pixel.x < calibration.resolution[0],
+        "{backwards_pixel}"
+    );
+    views.hover_pixel(&mut harness, backwards_pixel);
+    harness.snapshot("kannala_brandt_hover_surround");
+
+    let [w, h] = calibration.resolution;
+    for corner in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+        views.hover_pixel(&mut harness, DVec2::from(corner));
+    }
 }
