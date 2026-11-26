@@ -2,7 +2,7 @@ use re_sdk_types::Archetype;
 use re_view::{AnnotationMapCache, DataResultQuery as _, VisualizerInstructionQueryResults};
 use re_viewer_context::{
     IdentifiedViewSystem, QueryContext, ViewContext, ViewContextCollection, ViewQuery,
-    ViewSystemExecutionError, VisualizerExecutionOutput, VisualizerSystem,
+    ViewSystemExecutionError, ViewerReportSeverity, VisualizerExecutionOutput, VisualizerSystem,
 };
 
 use crate::contexts::{
@@ -11,6 +11,9 @@ use crate::contexts::{
 use crate::visualizers::utilities::{
     spatial_view_kind_from_affinity, transform_info_for_archetype_or_report_error,
 };
+
+/// Reported for content that would need to be warped into the view of a Kannala-Brandt camera by a visualizer that can't.
+pub const UNSUPPORTED_IN_WARPED_VIEW: &str = "Not shown: views of a Kannala-Brandt camera only support lines, wireframes, points and labels.";
 
 // --- Chunk-based APIs ---
 
@@ -65,6 +68,16 @@ where
             continue;
         };
 
+        let camera_warp = transforms.camera_warp_for(transform_info.tree_root());
+        if camera_warp.is_some() && !crate::visualizers::supports_camera_warp(system_identifier) {
+            output.report_unspecified_source(
+                visualizer_instruction.id,
+                ViewerReportSeverity::Warning,
+                UNSUPPORTED_IN_WARPED_VIEW,
+            );
+            continue;
+        }
+
         let depth_offset_key = (system_identifier, entity_path.hash());
         let instruction_context = SpatialSceneVisualizerInstructionContext {
             visualizer_instruction: visualizer_instruction.id,
@@ -77,7 +90,7 @@ where
             annotations: annotations.find(entity_path),
             highlight: query.highlights.entity_outline_mask(entity_path.hash()),
             view_class_identifier: context_systems.view_class_identifier(),
-            camera_warp: transforms.camera_warp_for(transform_info.tree_root()),
+            camera_warp,
         };
 
         let results = data_result.query_archetype_with_history::<A>(

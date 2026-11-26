@@ -70,6 +70,22 @@ use re_viewer_context::{
 pub type Keypoints =
     HashMap<(re_sdk_types::components::ClassId, i64), HashMap<KeypointId, glam::Vec3>>;
 
+/// Whether a visualizer warps its content into the 2D view of a Kannala-Brandt camera.
+///
+/// Content that needs the warp is not shown by other visualizers, see [`CameraWarp`].
+pub fn supports_camera_warp(visualizer: ViewSystemIdentifier) -> bool {
+    [
+        arrows3d::Arrows3DVisualizer::identifier(),
+        boxes3d::Boxes3DVisualizer::identifier(),
+        capsules3d::Capsules3DVisualizer::identifier(),
+        cylinders3d::Cylinders3DVisualizer::identifier(),
+        ellipsoids::Ellipsoids3DVisualizer::identifier(),
+        lines3d::Lines3DVisualizer::identifier(),
+        TransformAxes3DVisualizer::identifier(),
+    ]
+    .contains(&visualizer)
+}
+
 pub fn register_2d_spatial_visualizers(
     system_registry: &mut ViewSystemRegistrator<'_>,
 ) -> Result<(), ViewClassRegistryError> {

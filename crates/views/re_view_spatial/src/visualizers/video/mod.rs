@@ -19,7 +19,7 @@ use re_view::DataResultQuery as _;
 use re_viewer_context::{
     SystemCommandSender as _, VideoStoreSource, VideoStreamCache, VideoStreamProcessingError,
     ViewClass as _, ViewContext, ViewContextCollection, ViewQuery, ViewSystemExecutionError,
-    ViewSystemIdentifier, VisualizerExecutionOutput, typed_fallback_for,
+    ViewSystemIdentifier, ViewerReportSeverity, VisualizerExecutionOutput, typed_fallback_for,
     video_stream_time_from_query,
 };
 pub use video_frame_reference::VideoFrameReferenceVisualizer;
@@ -202,6 +202,17 @@ fn execute_video_stream_like(
         ) else {
             continue;
         };
+        if transforms
+            .camera_warp_for(transform_info.tree_root())
+            .is_some()
+        {
+            output.report_unspecified_source(
+                instruction.id,
+                ViewerReportSeverity::Warning,
+                super::entity_iterator::UNSUPPORTED_IN_WARPED_VIEW,
+            );
+            continue;
+        }
 
         let world_from_entity = transform_info
             .single_transform_required_for_entity(entity_path, ctx.archetype_name)

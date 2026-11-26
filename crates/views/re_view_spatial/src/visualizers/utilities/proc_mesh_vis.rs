@@ -235,6 +235,7 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
         .map(|transform| transform.as_affine3a());
 
         let mut num_instances = 0;
+        let mut is_solid_only_in_warped_view = false;
         for (
             instance_index,
             (half_size, world_from_instance, radius, &color, proc_mesh_key, fill_mode),
@@ -261,7 +262,11 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
             );
 
             let draw_wireframe = fill_mode.has_wireframe();
-            let draw_solid = fill_mode.has_solid();
+            // Solid meshes can't be warped into the view of a Kannala-Brandt camera.
+            let draw_solid = fill_mode.has_solid() && ent_context.camera_warp.is_none();
+            if ent_context.camera_warp.is_some() && !draw_wireframe {
+                is_solid_only_in_warped_view = true;
+            }
 
             if draw_wireframe {
                 let Some(wireframe_mesh) =
@@ -276,27 +281,45 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
                     )));
                 };
 
-                for strip in &wireframe_mesh.line_strips {
-                    let strip_builder = line_batch
-                        .add_strip(
-                            strip
-                                .iter()
-                                .map(|&point| world_from_instance.transform_point3(point)),
-                        )
-                        .color(color)
-                        .radius(radius)
-                        .picking_instance_id(PickingLayerInstanceId(instance_index as _))
-                        // Looped lines should be connected with rounded corners.
-                        .flags(LineStripFlags::STRIP_FLAGS_OUTWARD_EXTENDING_ROUND_CAPS);
+                // Not using ent_context.highlight.index_outline_mask() because
+                // that's already handled when the builder was created.
+                let outline_mask_ids = ent_context
+                    .highlight
+                    .instances
+                    .get(&Instance::from(instance_index as u64))
+                    .copied();
+                // Looped lines should be connected with rounded corners.
+                let flags = LineStripFlags::STRIP_FLAGS_OUTWARD_EXTENDING_ROUND_CAPS;
 
-                    if let Some(outline_mask_ids) = ent_context
-                        .highlight
-                        .instances
-                        .get(&Instance::from(instance_index as u64))
-                    {
-                        // Not using ent_context.highlight.index_outline_mask() because
-                        // that's already handled when the builder was created.
-                        strip_builder.outline_mask_ids(*outline_mask_ids);
+                for strip in &wireframe_mesh.line_strips {
+                    let points_in_view = strip
+                        .iter()
+                        .map(|&point| world_from_instance.transform_point3(point));
+
+                    if let Some(camera_warp) = ent_context.camera_warp {
+                        for (warped_strip, flags) in
+                            camera_warp.warp_line_strip_with_flags(points_in_view, flags)
+                        {
+                            let strip_builder = line_batch
+                                .add_strip(warped_strip.into_iter())
+                                .color(color)
+                                .radius(radius)
+                                .picking_instance_id(PickingLayerInstanceId(instance_index as _))
+                                .flags(flags);
+                            if let Some(outline_mask_ids) = outline_mask_ids {
+                                strip_builder.outline_mask_ids(outline_mask_ids);
+                            }
+                        }
+                    } else {
+                        let strip_builder = line_batch
+                            .add_strip(points_in_view)
+                            .color(color)
+                            .radius(radius)
+                            .picking_instance_id(PickingLayerInstanceId(instance_index as _))
+                            .flags(flags);
+                        if let Some(outline_mask_ids) = outline_mask_ids {
+                            strip_builder.outline_mask_ids(outline_mask_ids);
+                        }
                     }
                 }
             }
@@ -339,6 +362,14 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
                     },
                 });
             }
+        }
+
+        if is_solid_only_in_warped_view && let Some(instruction_id) = query_context.instruction_id {
+            self.output.report_unspecified_source(
+                instruction_id,
+                ViewerReportSeverity::Warning,
+                "Solid fills are not shown in views of a Kannala-Brandt camera. Use a wireframe fill mode instead.",
+            );
         }
 
         self.data.add_bounding_box_3d(
