@@ -52,8 +52,9 @@ class Rendering:
 
 
 def pixel_centers(width: int, height: int) -> F64Array:
-    u, v = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
-    return np.stack([u, v], axis=-1).reshape(-1, 2)
+    u, v = np.meshgrid(np.arange(width, dtype=np.float64) + 0.5, np.arange(height, dtype=np.float64) + 0.5)
+    centers: F64Array = np.stack([u, v], axis=-1).reshape(-1, 2)
+    return centers
 
 
 @functools.cache

@@ -399,7 +399,8 @@ def test_render_calibration_writes_outputs(tmp_path: Path) -> None:
     paths = render.render_calibration("rear_side", tmp_path)
     image = cv2.imread(str(paths[0]))
     overlay = cv2.imread(str(paths[1]))
-    assert image is not None and overlay is not None
+    assert image is not None
+    assert overlay is not None
     assert image.shape == overlay.shape == (REAR_SIDE.height, REAR_SIDE.width, 3)
     assert np.any(image != overlay)
     reference = json.loads(paths[2].read_text(encoding="utf-8"))
