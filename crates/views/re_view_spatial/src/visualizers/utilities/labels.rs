@@ -7,6 +7,7 @@ use re_log_types::{EntityPath, Instance};
 use re_sdk_types::blueprint::components::VisualizerInstructionId;
 use re_view::clamped_or;
 
+use super::CameraWarp;
 use crate::SpaceKind;
 
 #[derive(Clone)]
@@ -129,13 +130,21 @@ pub struct LabeledBatch<'a, P: 'a, I: Iterator<Item = P> + 'a> {
 
 /// Produces 3D ui labels from component data.
 ///
+/// With a `camera_warp`, label anchors are warped like the labeled geometry,
+/// and labels whose anchor the camera can't see are dropped.
+///
 /// See [`LabeledBatch`] for the shared-label and visibility rules.
 pub fn process_labels_3d<'a>(
     batch: LabeledBatch<'a, glam::Vec3, impl Iterator<Item = glam::Vec3> + 'a>,
     world_from_obj: glam::Affine3A,
+    camera_warp: Option<&'a CameraWarp>,
 ) -> impl Iterator<Item = UiLabel> + 'a {
     process_labels(batch, move |position| {
-        world_from_obj.transform_point3(position).into()
+        let position = world_from_obj.transform_point3(position);
+        match camera_warp {
+            Some(camera_warp) => camera_warp.warp_point(position).map(Into::into),
+            None => Some(position.into()),
+        }
     })
 }
 
@@ -151,14 +160,14 @@ pub fn process_labels_2d<'a, P: Into<UiLabelTarget> + 'a>(
     process_labels(batch, move |position| {
         let target = position.into();
         if space_kind == SpaceKind::ThreeD {
-            return target.into_3d(world_from_obj);
+            return Some(target.into_3d(world_from_obj));
         }
 
         let transform_point = |position: egui::Pos2| {
             let point = world_from_obj.transform_point3(glam::vec3(position.x, position.y, 0.0));
             egui::pos2(point.x, point.y)
         };
-        match target {
+        Some(match target {
             UiLabelTarget::Point2D(position) => UiLabelTarget::Point2D(transform_point(position)),
             UiLabelTarget::Rect(rect) => {
                 let corners = [
@@ -171,17 +180,17 @@ pub fn process_labels_2d<'a, P: Into<UiLabelTarget> + 'a>(
                 egui::Rect::from_points(&corners).into()
             }
             UiLabelTarget::Position3D(_) => target,
-        }
+        })
     })
 }
 
 /// Produces ui labels from component data, allowing the caller to produce [`UiLabelTarget`]s
-/// as they see fit.
+/// as they see fit, or to drop a label by returning `None`.
 ///
 /// Implements policy for displaying a single label vs. per-instance labels, or hiding labels.
 fn process_labels<'a, P: 'a>(
     batch: LabeledBatch<'a, P, impl Iterator<Item = P> + 'a>,
-    target_from_position: impl Fn(P) -> UiLabelTarget + 'a,
+    target_from_position: impl Fn(P) -> Option<UiLabelTarget> + 'a,
 ) -> impl Iterator<Item = UiLabel> + 'a {
     let LabeledBatch {
         entity_path,
@@ -215,15 +224,15 @@ fn process_labels<'a, P: 'a>(
         itertools::izip!(label_positions, labels, colors)
             .enumerate()
             .filter_map(move |(i, (position, label, color))| {
-                let label = label?;
-                (!label.is_empty()).then(|| UiLabel {
+                let label = label.filter(|label| !label.is_empty())?;
+                Some(UiLabel {
                     text: label,
                     style: if *color == Color32::PLACEHOLDER {
                         UiLabelStyle::Default
                     } else {
                         UiLabelStyle::Color(*color)
                     },
-                    target: target_from_position(position),
+                    target: target_from_position(position)?,
                     labeled_instance: InstancePathHash::instance(
                         entity_path,
                         Instance::from(i as u64),
@@ -232,4 +241,62 @@ fn process_labels<'a, P: 'a>(
                 })
             }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Warped labels sit on their warped anchors, and labels beyond the camera's view are dropped.
+    #[test]
+    fn warped_labels_follow_their_anchors() {
+        let camera_warp = CameraWarp::rear_side_for_tests();
+        let direction = |theta_degrees: f32| {
+            let theta = theta_degrees.to_radians();
+            glam::vec3(theta.sin(), 0.0, theta.cos())
+        };
+        // Beyond the 50.8° fold, visible, then beyond again.
+        let positions = [direction(60.0), direction(45.0), direction(80.0)];
+        let world_from_obj = glam::Affine3A::from_scale(glam::Vec3::splat(2.0));
+        let entity_path = EntityPath::from("points");
+        let labels = ["a", "b", "c"].map(re_sdk_types::ArrowString::from);
+
+        let ui_labels: Vec<UiLabel> = process_labels_3d(
+            LabeledBatch {
+                entity_path: &entity_path,
+                visualizer_instruction: VisualizerInstructionId::invalid(),
+                num_instances: positions.len(),
+                overall_position: glam::Vec3::ZERO,
+                instance_positions: positions.into_iter(),
+                labels: &labels,
+                colors: &[],
+                show_labels: true.into(),
+            },
+            world_from_obj,
+            Some(&camera_warp),
+        )
+        .collect();
+
+        assert_eq!(ui_labels.len(), 1);
+        let label = &ui_labels[0];
+        assert_eq!(label.text, "b");
+        assert_eq!(
+            label.labeled_instance,
+            InstancePathHash::instance(&entity_path, Instance::from(1))
+        );
+        let expected = camera_warp
+            .warp_point(world_from_obj.transform_point3(positions[1]))
+            .expect("visible");
+        let UiLabelTarget::Position3D(target) = label.target else {
+            panic!("expected a 3D label target");
+        };
+        assert!(
+            target.distance(expected) < 1e-6,
+            "{target} should be {expected}"
+        );
+        assert!(
+            target.distance(world_from_obj.transform_point3(positions[1])) > 0.1,
+            "the anchor should be warped"
+        );
+    }
 }

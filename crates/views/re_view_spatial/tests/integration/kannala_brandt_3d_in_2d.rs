@@ -301,7 +301,8 @@ fn log_scene(test_context: &mut TestContext, calibration: &Calibration) {
             TimePoint::STATIC,
             &archetypes::Points3D::new(points_in_camera.map(|point| scene.world(point)))
                 .with_colors([0xFFFF00FF_u32])
-                .with_radii([Radius::new_ui_points(3.0)]),
+                .with_radii([Radius::new_ui_points(3.0)])
+                .with_labels(["A", "B", "C", "D", "E", "F"]),
         )
     });
 
@@ -609,6 +610,96 @@ fn test_kannala_brandt_3d_in_2d_pixels_rear_side() {
 #[test]
 fn test_kannala_brandt_3d_in_2d_pixels_surround() {
     test_marker_pixels(&SURROUND);
+}
+
+// --- Label check ---
+
+/// Renders a magenta `I` label for each marker point, either in 3D or in 2D at the oracle pixels.
+///
+/// The points themselves have no radius, so only the label text shows up in the marker colour.
+fn render_label_markers(calibration: &Calibration, in_3d: bool) -> image::RgbaImage {
+    let mut test_context = TestContext::new_with_view_class::<re_view_spatial::SpatialView2D>();
+    let scene = Scene::new();
+    scene.log_camera(&mut test_context, calibration);
+
+    let points = MARKER_POINT_FRACTIONS.map(|fraction| calibration.point_at(fraction, 5.0));
+    let labels = points.map(|_| "I");
+    if in_3d {
+        test_context.log_entity("world/labels", |builder| {
+            builder.with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::Points3D::new(points.map(|point| scene.world(point)))
+                    .with_colors([MARKER_COLOR])
+                    .with_radii([0.0])
+                    .with_labels(labels),
+            )
+        });
+    } else {
+        let point_pixels = points.map(|point| {
+            calibration
+                .pixel(point)
+                .expect("markers are inside the image")
+                .as_vec2()
+                .to_array()
+        });
+        test_context.log_entity("world/camera/labels", |builder| {
+            builder.with_archetype_auto_row(
+                TimePoint::STATIC,
+                &archetypes::Points2D::new(point_pixels)
+                    .with_colors([MARKER_COLOR])
+                    .with_radii([0.0])
+                    .with_labels(labels),
+            )
+        });
+    }
+
+    let view_id = setup_view(&mut test_context, calibration.bounds(0.0));
+    let mut harness = build_harness(&test_context, view_id, calibration.snapshot_size);
+    harness.render().expect("rendering the harness")
+}
+
+fn test_label_pixels(calibration: &Calibration) {
+    let warped = marker_centroids(&render_label_markers(calibration, true));
+    let expected = marker_centroids(&render_label_markers(calibration, false));
+    assert_eq!(
+        expected.len(),
+        MARKER_POINT_FRACTIONS.len(),
+        "every oracle label is a separate blob"
+    );
+    assert_eq!(
+        warped.len(),
+        expected.len(),
+        "every warped 3D label is a separate blob"
+    );
+
+    let max_error = std::iter::zip(&warped, &expected)
+        .map(|(warped, expected)| warped.distance(*expected))
+        .fold(0.0, f64::max);
+    eprintln!(
+        "{}: max label centroid error {max_error:.3} screen px",
+        calibration.name
+    );
+    assert!(
+        max_error < 1.0,
+        "{}: labels of 3D points are {max_error:.3} screen px away from the Kannala-Brandt pixels",
+        calibration.name
+    );
+}
+
+/// Labels of 3D points are within 1 screen pixel of labels of 2D points at their Kannala-Brandt pixels.
+#[test]
+fn test_kannala_brandt_3d_in_2d_labels_front_wide() {
+    test_label_pixels(&FRONT_WIDE);
+}
+
+#[test]
+fn test_kannala_brandt_3d_in_2d_labels_rear_side() {
+    test_label_pixels(&REAR_SIDE);
+}
+
+#[test]
+fn test_kannala_brandt_3d_in_2d_labels_surround() {
+    test_label_pixels(&SURROUND);
 }
 
 // --- Bounds ---

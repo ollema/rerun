@@ -404,6 +404,7 @@ impl<'ctx> ProcMeshDrawableBuilder<'ctx> {
                     .unwrap_or_else(|| typed_fallback_for(query_context, show_labels_component)),
             },
             glam::Affine3A::IDENTITY,
+            ent_context.camera_warp,
         ));
 
         Ok(())

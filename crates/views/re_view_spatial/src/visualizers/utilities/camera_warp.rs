@@ -401,6 +401,25 @@ pub fn scale_scene_radius(radius: re_renderer::Size, scale: f32) -> re_renderer:
 }
 
 #[cfg(test)]
+impl CameraWarp {
+    /// The `rear_side` calibration, whose view ends where its distortion folds over at 50.8°.
+    ///
+    /// View space is the camera's RDF space.
+    pub(crate) fn rear_side_for_tests() -> Self {
+        let model =
+            KannalaBrandt::new([-0.020, -0.300, 0.800, -0.800]).expect("finite coefficients");
+        Self::new(
+            model,
+            DAffine3::IDENTITY,
+            DVec2::splat(800.0),
+            DVec2::new(485.0, 147.0),
+            None,
+        )
+        .expect("valid warp")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
 

@@ -427,6 +427,7 @@ impl Points3DVisualizer {
                         }),
                     },
                     world_from_obj,
+                    ent_context.camera_warp,
                 ));
             }
         }
@@ -606,17 +607,7 @@ mod tests {
     /// Only visible points are drawn, but they keep the instance ids and colors of their instances.
     #[test]
     fn warped_points_keep_their_instances() {
-        // The `rear_side` calibration, whose view ends where its distortion folds over at 50.8°.
-        let model = re_camera_models::KannalaBrandt::new([-0.020, -0.300, 0.800, -0.800])
-            .expect("finite coefficients");
-        let camera_warp = CameraWarp::new(
-            model,
-            glam::DAffine3::IDENTITY,
-            glam::DVec2::splat(800.0),
-            glam::dvec2(485.0, 147.0),
-            None,
-        )
-        .expect("valid warp");
+        let camera_warp = CameraWarp::rear_side_for_tests();
 
         let direction = |theta_degrees: f32| {
             let theta = theta_degrees.to_radians();

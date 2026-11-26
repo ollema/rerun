@@ -166,6 +166,7 @@ impl Lines3DVisualizer {
                     }),
                 },
                 world_from_obj,
+                ent_context.camera_warp,
             ));
         }
     }

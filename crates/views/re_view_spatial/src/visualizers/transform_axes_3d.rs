@@ -229,12 +229,18 @@ impl VisualizerSystem for TransformAxes3DVisualizer {
             for (instance_index, (label_id_hash, world_from_obj, camera_warp)) in
                 transforms_to_draw.iter().enumerate()
             {
-                if show_frame_label {
+                let origin = world_from_obj.transform_point3(glam::Vec3::ZERO);
+                // Frames whose origin the camera can't see get no label.
+                let label_target = match camera_warp {
+                    Some(camera_warp) => camera_warp.warp_point(origin),
+                    None => Some(origin),
+                };
+                if show_frame_label && let Some(label_target) = label_target {
                     if let Some(frame_id) = transforms.lookup_frame_id(*label_id_hash) {
                         data.ui_labels.push(UiLabel {
                             text: frame_id.to_string(),
                             style: UiLabelStyle::Default,
-                            target: world_from_obj.transform_point3(glam::Vec3::ZERO).into(),
+                            target: label_target.into(),
                             labeled_instance: InstancePathHash::entity_all(
                                 &data_result.entity_path,
                             ),
